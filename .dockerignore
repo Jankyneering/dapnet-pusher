@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+__pycache__
+*.pyc
+tests
+*.md
+.dockerignore
+docker-compose.yml
+state.json
+data

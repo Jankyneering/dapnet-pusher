@@ -1,0 +1,13 @@
+services:
+  dapnet-pusher:
+    build: .
+    image: dapnet-pusher:latest
+    container_name: dapnet-pusher
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - dapnet-pusher-data:/data
+
+volumes:
+  dapnet-pusher-data:
