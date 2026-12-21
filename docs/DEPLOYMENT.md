@@ -1,0 +1,226 @@
+# Deployment guide
+
+How to run `dapnet-pusher` at home, in either mode, with Docker. For the
+subscriber configuration format see [SUBSCRIBERS.md](SUBSCRIBERS.md).
+
+## Architecture
+
+```
+rest mode (DAPNET_MODE=rest)
+  internet ──HTTPS/HTTP──▶ DAPNET core  www.hampager.de:8080
+                              │  GET /calls, GET /news   (basic auth, your DAPNET login)
+                              ▼
+                       dapnet-pusher ──filter: WATCH_CALLSIGNS / WATCH_RUBRICS / WATCH_ALL
+                              │
+transmitter mode (DAPNET_MODE=transmitter)
+  internet/Hamnet ──TCP──▶ DAPNET core node  <zone-node>:43434
+                              │  legacy transmitter protocol: auth, time sync, call stream
+                              │  (every call routed to your transmitter's groups/timeslots, all RICs)
+                              ▼
+                       dapnet-pusher ──ack each call──▶ route to subscribers (RIC/function allowlists)
+                              │
+                              ├──▶ ntfy ──────────────▶ phone app / web
+                              ├──▶ Gotify / Pushover / Telegram
+                              └──▶ webhook ───────────▶ ESP32 + dot-matrix on your LAN
+```
+
+The bridge only makes **outbound** connections. It opens no listening ports,
+so no router port-forwarding is needed. Put it on an always-on machine
+(Raspberry Pi, NAS, home server) — not on the ESP32 itself.
+
+## Prerequisites
+
+| Requirement | rest mode | transmitter mode |
+| --- | --- | --- |
+| Docker + compose plugin | yes | yes |
+| DAPNET user account (callsign + password) | yes | not needed |
+| DAPNET **transmitter** account (callsign + AuthKey) | not needed | yes |
+| Zone core node host:port | `www.hampager.de:8080` (default) | from your zone admin, port usually 43434 |
+
+- **Transmitter account**: request one from the DAPNET admins (same process as
+  for UniPager/openSPOT owners — typically a ticket via the DAPNET web
+  interface at hampager.de). The AuthKey must be **alphanumeric** and the
+  transmitter callsign **alphanumeric + underscore** (protocol regex
+  limitation). Ask your zone admin which core node host:port to use; common
+  examples are `dapnet.afu.rwth-aachen.de:43434` (internet) and Hamnet nodes
+  such as `dapnet.db0sda.ampr.org:43434`.
+- **Which mode?** Use `rest` if you only need your own callsign's pages and
+  don't have a transmitter account. Use `transmitter` if you need RIC-level
+  filtering, multiple subscribers with different RICs, or a zone feed for a
+  display. REST filtering is by callsign/rubric name only — the API does not
+  expose RICs to normal users.
+
+## Quick start (Docker)
+
+```bash
+git clone https://github.com/Jankyneering/dapnet-pusher.git
+cd dapnet-pusher
+cp .env.example .env
+$EDITOR .env                       # see the two walkthroughs below
+docker compose up -d --build
+docker compose logs -f dapnet-pusher
+```
+
+Send yourself a test page (from the DAPNET web interface to your own
+callsign, or have a friend page your RIC) and watch the logs and your push
+target.
+
+### Walkthrough A — rest mode (simplest)
+
+```ini
+DAPNET_MODE=rest
+DAPNET_URL=http://www.hampager.de:8080
+DAPNET_USERNAME=dl1abc
+DAPNET_PASSWORD=your-dapnet-password
+WATCH_CALLSIGNS=dl1abc
+# optional: WATCH_RUBRICS=wx,dapnet
+PUSH_TARGET=ntfy
+NTFY_URL=https://ntfy.sh
+NTFY_TOPIC=my-long-random-topic-name
+DAPNET_POLL_INTERVAL=60
+```
+
+Install the ntfy app on your phone and subscribe to `my-long-random-topic-name`.
+On ntfy.sh a topic is effectively a password — pick something long and random.
+
+### Walkthrough B — transmitter mode (RIC-level, multi-subscriber)
+
+```ini
+DAPNET_MODE=transmitter
+TRANSMITTER_HOST=dapnet.example.org     # your zone's core node
+TRANSMITTER_PORT=43434
+TRANSMITTER_CALLSIGN=dl1abc-tx           # your transmitter account callsign
+TRANSMITTER_AUTHKEY=YourAuthKey123       # alphanumeric only
+STATE_FILE=/data/state.json
+PUSH_RETRY_BACKOFF=2
+RECONNECT_MIN_SECONDS=5
+RECONNECT_MAX_SECONDS=300
+
+SUBSCRIBERS=[{"name":"alice","rics":[1004,4520],"push":{"target":"ntfy","ntfy_topic":"alice-dapnet"}},{"name":"bob","rics":[1004],"push":{"target":"ntfy","ntfy_topic":"bob-dapnet"}},{"name":"shack-display","push":{"target":"webhook","webhook_url":"http://192.168.1.50:8080/page"}}]
+```
+
+Expected log sequence on success:
+
+```
+INFO dapnet_pusher.bridge: transmitter mode: dapnet.example.org:43434 as dl1abc-tx, subscribers=['alice', 'bob', 'shack-display']
+INFO dapnet_pusher.transmitter: handshake complete, link ONLINE (timeslots 0189)
+INFO dapnet_pusher.bridge: pushed to alice: RIC 1004 function 3: DAPNET → RIC 1004 (func 3)
+```
+
+Notes:
+
+- The feed contains **every call routed to your transmitter's groups and
+  timeslots** — all RICs of the zone, not only your subscribers'. That is why
+  per-subscriber allowlists matter (see [SUBSCRIBERS.md](SUBSCRIBERS.md)).
+- Type-5 numeric messages (pager time synchronisation) are acknowledged but
+  not pushed unless `TRANSMITTER_INCLUDE_NUMERIC=true`.
+- If the link drops, the bridge reconnects with exponential backoff between
+  `RECONNECT_MIN_SECONDS` and `RECONNECT_MAX_SECONDS`; TCP keepalive detects
+  dead peers within about a minute.
+- For many subscribers, put the JSON in a file instead of the env var:
+  `SUBSCRIBERS_FILE=/data/subscribers.json` and mount it in
+  `docker-compose.yml`:
+  ```yaml
+  services:
+    dapnet-pusher:
+      build: .
+      restart: unless-stopped
+      env_file: .env
+      volumes:
+        - dapnet-pusher-data:/data
+        - ./subscribers.json:/data/subscribers.json:ro
+  volumes:
+    dapnet-pusher-data:
+  ```
+
+## State, volumes and resets
+
+- Dedupe state lives in `STATE_FILE` (default `/data/state.json` inside the
+  container, on the `dapnet-pusher-data` volume). It stores a timestamp
+  watermark (rest mode) and recently seen message fingerprints.
+- **Restarts do not re-notify** old messages as long as the volume persists.
+- To reset dedupe (e.g. after changing subscribers), stop the container and
+  delete the state file
+  (`docker compose run --rm --entrypoint rm dapnet-pusher -f /data/state.json`
+  or remove the volume), then start again. In rest mode the existing backlog is
+  skipped on first start unless `INITIAL_BACKLOG=true`; in transmitter mode
+  only the dedupe window (`DEDUPE_WINDOW_SECONDS`, default 600 s) applies, so
+  a reset mainly affects recently seen messages.
+- Back up `/data` if you care about not re-notifying after a disk loss;
+  otherwise it is safe to lose.
+
+## Running without Docker
+
+Python 3.11+ suffices; there are no third-party dependencies:
+
+```bash
+cd dapnet-pusher
+set -a; . ./.env; set +a           # or: export $(grep -v '^#' .env | xargs)
+STATE_FILE=./state.json python3 -m dapnet_pusher
+```
+
+Example systemd unit:
+
+```ini
+[Unit]
+Description=dapnet-pusher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/dapnet-pusher
+EnvironmentFile=/opt/dapnet-pusher/.env
+ExecStart=/usr/bin/python3 -m dapnet_pusher
+Restart=always
+RestartSec=10
+User=dapnet
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## Updating
+
+```bash
+cd dapnet-pusher
+git pull
+docker compose up -d --build
+docker compose logs --tail=50 dapnet-pusher
+```
+
+Your `.env` and the data volume are untouched by updates.
+
+## Home network placement and security
+
+- **Outbound only**: rest mode needs TCP 8080 (HTTP) to the core plus HTTPS
+  443 to your push target; transmitter mode needs TCP 43434 to the zone node
+  plus HTTPS 443 to push targets. No inbound rules, no port forwarding.
+- **Credentials travel in cleartext** in both modes (HTTP basic auth in rest
+  mode, plain TCP AuthKey in transmitter mode) — exactly like the official web
+  frontend and real transmitters. Only run the bridge on networks you trust,
+  or tunnel the connection over a VPN / Hamnet.
+- Keep `.env` readable only by you (`chmod 600 .env`); it is in `.gitignore`.
+  The bridge never logs passwords or AuthKeys.
+- The ESP32 should **not** hold the DAPNET connection itself: it would need
+  your credentials on the device and could never deep-sleep. Let the bridge
+  hold the link and push to the ESP32 over your LAN (webhook) — see
+  [SUBSCRIBERS.md](SUBSCRIBERS.md) for receiver code.
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `login failed: Invalid credentials` | wrong AuthKey, or key contains non-alphanumeric characters, or transmitter not registered / disabled | re-check `TRANSMITTER_CALLSIGN`/`TRANSMITTER_AUTHKEY` with your zone admin; protocol requires alphanumeric key |
+| `login failed: Transmitter not registered` | callsign typo | use the exact registered transmitter callsign |
+| `handshake complete` never appears; `timed out waiting for master` | wrong host/port, firewall blocking outbound 43434, node down | verify host:port with zone admin; test with `nc -vz <host> 43434` |
+| `cannot connect ... Connection refused` | nothing listening on that port | wrong port or wrong host |
+| Link ONLINE but no pushes | no calls routed to your transmitter's groups/timeslots, or subscribers' allowlists match nothing | ask zone admin to check your transmitter's groups/timeslots; temporarily add a subscriber without `rics` to see all zone traffic; check `LOG_LEVEL=DEBUG` |
+| Repeated `reconnecting in N s` | link drops repeatedly | check network stability; look at the preceding error line; backoff caps at `RECONNECT_MAX_SECONDS` |
+| rest mode: `GET /calls failed: HTTP 401/403` | wrong DAPNET username/password | verify credentials on hampager.de |
+| Duplicate notifications | state volume not persisted, or identical message re-sent after `DEDUPE_WINDOW_SECONDS` | mount `/data` on a volume; raise `DEDUPE_WINDOW_SECONDS` |
+| `push attempt ... failed` | push target unreachable / bad token / wrong URL | check target URL and tokens; test with `curl` |
+| rest mode feels slow / large responses | `GET /calls` returns up to ~24 h of network-wide history | raise `DAPNET_POLL_INTERVAL` (e.g. 120) |
+
+Set `LOG_LEVEL=DEBUG` for protocol-level detail (received lines, skipped
+numeric messages, dedupe decisions).

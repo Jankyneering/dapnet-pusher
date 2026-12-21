@@ -19,6 +19,11 @@ transmitter:    DAPNET core :43434 ──TCP call stream (all RICs of the zone)�
                                                         └──▶ ntfy / Gotify / Pushover / Telegram / webhook ──▶ phone, ESP32, ...
 ```
 
+## Documentation
+
+- **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** — full deployment guide: prerequisites, both modes walkthroughs, Docker and systemd, state/volumes, security, troubleshooting.
+- **[docs/SUBSCRIBERS.md](docs/SUBSCRIBERS.md)** — subscriber configuration reference (schema, all push targets, worked examples), ESP32/dot-matrix receiver code, and how to add a new push target to the bridge.
+
 ## Transmitter mode — receive-only "transmitter" in your zone
 
 With `DAPNET_MODE=transmitter` the bridge speaks the client side of the
