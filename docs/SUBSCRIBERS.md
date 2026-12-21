@@ -161,6 +161,84 @@ the whole zone feed. If you deliberately want the display to show everything
 ]
 ```
 
+## Self-service registration (management API)
+
+Static configuration (above) means the operator edits files and restarts.
+Alternatively, enable the **management API** with `API_KEY` and let subscribers
+enroll themselves and maintain their own RIC watch lists at runtime:
+
+```ini
+DAPNET_MODE=transmitter
+API_KEY=a-long-random-operator-secret
+API_HOST=127.0.0.1        # 0.0.0.0 + compose ports: mapping for LAN access
+API_PORT=8080
+SUBSCRIBERS_STATE_FILE=/data/subscribers.runtime.json   # optional; default <STATE_FILE dir>/subscribers.runtime.json
+```
+
+**Flow:** the operator shares `API_KEY` with trusted people (it is the
+enrollment key). A new subscriber POSTs its name, RIC watch list and push
+target; the bridge creates the subscription, persists it, and returns a
+**personal `auth_key`** (shown only once, stored as a SHA-256 hash). From then
+on the subscriber reads/updates/deletes **its own** entry with that key — no
+operator involvement, no restart. Static `SUBSCRIBERS` entries remain
+operator-managed and are read-only through the API (`409` on write attempts).
+
+| Endpoint | Auth | Purpose |
+| --- | --- | --- |
+| `GET /health` | none | `{"status":"ok","mode":"transmitter"}` |
+| `GET /subscribers` | operator key | list all subscribers (`managed`: `static` or `api`) |
+| `POST /subscribers` | operator key | enroll: body `{"name","rics","functions","push","priority","auth_key"?}` → `201` with subscriber + personal `auth_key` |
+| `GET /subscribers/{name}` | operator key or own `auth_key` | read one watch list |
+| `PUT /subscribers/{name}` | operator key or own `auth_key` | partial update: any of `rics`, `functions`, `push`, `priority` |
+| `DELETE /subscribers/{name}` | operator key or own `auth_key` | remove the subscription |
+
+Auth header: `X-API-Key: <key>` or `Authorization: Bearer <key>`. Errors are
+JSON `{"error": "..."}` with status 400 (validation), 401 (no key), 403 (wrong
+key), 404 (unknown subscriber), 409 (duplicate name / static entry).
+
+### curl examples
+
+```bash
+# 1) enroll (uses the operator API_KEY):
+curl -s -X POST http://127.0.0.1:8080/subscribers \
+  -H 'X-API-Key: a-long-random-operator-secret' \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"alice","rics":[1004,4520],"push":{"target":"ntfy","ntfy_topic":"alice-dapnet"}}'
+# → {"subscriber": {...}, "auth_key": "xK9...", "note": "store this auth_key; it is shown only once"}
+
+# 2) alice checks her own watch list with her personal key:
+curl -s http://127.0.0.1:8080/subscribers/alice -H 'X-API-Key: xK9...'
+
+# 3) alice adds a RIC (partial update — omitted fields keep their values):
+curl -s -X PUT http://127.0.0.1:8080/subscribers/alice \
+  -H 'X-API-Key: xK9...' -H 'Content-Type: application/json' \
+  -d '{"rics":[1004,4520,2001]}'
+
+# 4) alice moves to a different push target:
+curl -s -X PUT http://127.0.0.1:8080/subscribers/alice \
+  -H 'X-API-Key: xK9...' -H 'Content-Type: application/json' \
+  -d '{"push":{"target":"webhook","webhook_url":"http://192.168.1.50:8080/page"}}'
+
+# 5) alice removes herself:
+curl -s -X DELETE http://127.0.0.1:8080/subscribers/alice -H 'X-API-Key: xK9...'
+```
+
+Validation is identical to static config: RICs 1..2097151, function bits 0..3,
+known push target with its required keys, priority 1..5, name matching
+`[A-Za-z0-9_.-]{1,64}`. New routing takes effect immediately (the bridge
+thread and the API thread share the registry under a lock).
+
+**Persistence & security:** API-created subscribers are written atomically to
+`SUBSCRIBERS_STATE_FILE` on every change and reloaded at startup (auth keys
+stored as SHA-256 hashes, never plaintext). The file also contains push
+targets, which may embed tokens — treat it like `.env` (`chmod 600`). The API
+binds to `127.0.0.1` by default; exposing it on the LAN (`API_HOST=0.0.0.0`
+plus a compose `ports:` mapping) is fine on a trusted home network, but use a
+strong `API_KEY` and put a TLS reverse proxy in front if it ever leaves the
+LAN. The API only exists in transmitter mode; setting `API_KEY` in rest mode
+is a configuration error. If the API port is already in use, the bridge logs
+the error and continues without the API.
+
 ## Writing a receiver (ESP32 dot-matrix and friends)
 
 The `webhook` target POSTs one JSON object per message to your URL:

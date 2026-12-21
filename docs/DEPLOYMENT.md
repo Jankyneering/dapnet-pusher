@@ -24,9 +24,12 @@ transmitter mode (DAPNET_MODE=transmitter)
                               └──▶ webhook ───────────▶ ESP32 + dot-matrix on your LAN
 ```
 
-The bridge only makes **outbound** connections. It opens no listening ports,
-so no router port-forwarding is needed. Put it on an always-on machine
-(Raspberry Pi, NAS, home server) — not on the ESP32 itself.
+The bridge only makes **outbound** connections by default. The one exception
+is the optional management API (transmitter mode, enabled by `API_KEY`), which
+listens on `API_HOST`:`API_PORT` — default `127.0.0.1:8080`, so nothing is
+reachable from outside the host unless you deliberately expose it. No router
+port-forwarding is needed for the bridge itself. Put it on an always-on
+machine (Raspberry Pi, NAS, home server) — not on the ESP32 itself.
 
 ## Prerequisites
 
@@ -133,6 +136,30 @@ Notes:
     dapnet-pusher-data:
   ```
 
+## Management API (optional, transmitter mode)
+
+Set `API_KEY` to let subscribers enroll themselves and manage their own RIC
+watch lists at runtime — see [SUBSCRIBERS.md](SUBSCRIBERS.md#self-service-registration-management-api)
+for the full endpoint reference and curl examples. Deployment notes:
+
+- Default bind `127.0.0.1:8080` (host-only). For LAN subscribers (e.g. an
+  ESP32 enrolling itself), set `API_HOST=0.0.0.0` and publish the port:
+  ```yaml
+  services:
+    dapnet-pusher:
+      # ...
+      ports:
+        - "8080:8080"        # management API; keep on trusted LANs only
+  ```
+- API-created subscribers persist to `SUBSCRIBERS_STATE_FILE` (default
+  `<STATE_FILE dir>/subscribers.runtime.json`, inside the data volume) and
+  survive restarts; delete that file to forget all API registrations.
+- The runtime file contains push targets (possibly with tokens) — protect it
+  like `.env`. Auth keys are stored as SHA-256 hashes and shown only once at
+  enrollment.
+- `API_KEY` in rest mode is a configuration error; if the API port is taken,
+  the bridge logs it and keeps running without the API.
+
 ## State, volumes and resets
 
 - Dedupe state lives in `STATE_FILE` (default `/data/state.json` inside the
@@ -220,6 +247,8 @@ Your `.env` and the data volume are untouched by updates.
 | rest mode: `GET /calls failed: HTTP 401/403` | wrong DAPNET username/password | verify credentials on hampager.de |
 | Duplicate notifications | state volume not persisted, or identical message re-sent after `DEDUPE_WINDOW_SECONDS` | mount `/data` on a volume; raise `DEDUPE_WINDOW_SECONDS` |
 | `push attempt ... failed` | push target unreachable / bad token / wrong URL | check target URL and tokens; test with `curl` |
+| API returns `401`/`403` | missing or wrong `X-API-Key` / bearer token | use the operator `API_KEY` to enroll; use the personal `auth_key` returned at enrollment for self-service |
+| `management API failed to start ... address already in use` | `API_PORT` already taken | change `API_PORT`; the bridge keeps running without the API |
 | rest mode feels slow / large responses | `GET /calls` returns up to ~24 h of network-wide history | raise `DAPNET_POLL_INTERVAL` (e.g. 120) |
 
 Set `LOG_LEVEL=DEBUG` for protocol-level detail (received lines, skipped

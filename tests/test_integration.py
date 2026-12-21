@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from dapnet_pusher import __version__
 from dapnet_pusher.bridge import Bridge
 from dapnet_pusher.dapnet import DapnetError
 
@@ -235,7 +236,7 @@ class TransmitterIntegrationTest(unittest.TestCase):
                     handle.flush()
 
                 auth = read_line()
-                assert auth == "[dapnet-pusher v1.1.0 dl1abc KEY123]", auth
+                assert auth == f"[dapnet-pusher v{__version__} dl1abc KEY123]", auth
                 for index in range(2):
                     stamp = f"{0x6100 + index:04X}"
                     send_line(f"2:{stamp}")

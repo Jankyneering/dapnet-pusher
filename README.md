@@ -83,6 +83,42 @@ Identical `(subscriber, RIC, function, text)` messages are suppressed for
 repeats don't spam; pushes are retried `PUSH_RETRIES` times with backoff
 before a message is dropped (it was already acked at protocol level).
 
+## Subscriber self-service API (transmitter mode, optional)
+
+Instead of editing `SUBSCRIBERS` and restarting, subscribers can enroll
+themselves and manage their own RIC watch list through an optional HTTP API,
+enabled by setting `API_KEY` (disabled by default — no listening socket
+otherwise):
+
+| Endpoint | Auth | Purpose |
+| --- | --- | --- |
+| `GET /health` | none | liveness + mode |
+| `GET /subscribers` | operator `API_KEY` | list all subscribers |
+| `POST /subscribers` | operator `API_KEY` | enroll a new subscriber (name, rics, functions, push); returns its personal `auth_key` (shown once) |
+| `GET /subscribers/{name}` | operator key or the subscriber's own `auth_key` | read one watch list |
+| `PUT /subscribers/{name}` | operator key or own `auth_key` | update own rics/functions/push/priority |
+| `DELETE /subscribers/{name}` | operator key or own `auth_key` | remove own subscription |
+
+```bash
+# enroll (operator shares API_KEY with trusted subscribers):
+curl -X POST http://127.0.0.1:8080/subscribers \
+  -H 'X-API-Key: <API_KEY>' -H 'Content-Type: application/json' \
+  -d '{"name":"alice","rics":[1004,4520],"push":{"target":"ntfy","ntfy_topic":"alice-dapnet"}}'
+# → 201 with "auth_key": "..." (store it; shown only once, stored as a hash)
+
+# the subscriber then manages its own list with its personal key:
+curl -X PUT http://127.0.0.1:8080/subscribers/alice \
+  -H 'X-API-Key: <alice-auth_key>' -H 'Content-Type: application/json' \
+  -d '{"rics":[1004,4520,2001]}'
+```
+
+API-created subscribers persist to `SUBSCRIBERS_STATE_FILE` (default
+`<STATE_FILE dir>/subscribers.runtime.json`) and survive restarts; static
+`SUBSCRIBERS` entries stay operator-managed and are read-only via the API.
+Default bind is `127.0.0.1`; for LAN access set `API_HOST=0.0.0.0` and publish
+the port in compose — only on trusted networks, behind TLS if exposed further.
+See [docs/SUBSCRIBERS.md](docs/SUBSCRIBERS.md) for the full guide.
+
 ## REST mode — callsign/rubric filtering without a transmitter account
 
 `DAPNET_MODE=rest` polls `GET {DAPNET_URL}/calls` (and `/news`) with HTTP basic
@@ -133,6 +169,8 @@ annotated full list).
 | `RECONNECT_MIN_SECONDS` / `RECONNECT_MAX_SECONDS` | `5` / `300` | reconnect backoff |
 | `WATCH_RICS` | — | RIC allowlist for the default subscriber (decimal or 0x-hex) |
 | `SUBSCRIBERS` / `SUBSCRIBERS_FILE` | — | JSON array of subscribers (see above) |
+| `API_KEY` / `API_HOST` / `API_PORT` | — / `127.0.0.1` / `8080` | management API for subscriber self-service (transmitter mode only) |
+| `SUBSCRIBERS_STATE_FILE` | `<STATE_FILE dir>/subscribers.runtime.json` | persistence for API-created subscribers |
 | `DEDUPE_WINDOW_SECONDS` | `600` | stream-mode dedupe window |
 | `PUSH_RETRIES` / `PUSH_RETRY_BACKOFF` | `3` / `2` | push retry policy (stream mode) |
 | `OVERLAP_SECONDS` | `300` | rest-mode re-check window behind the watermark |
@@ -199,7 +237,9 @@ push receivers on loopback.
   as real transmitters (UniPager etc.) do. Use trusted networks/Hamnet/VPN.
 - Keep `.env` and `SUBSCRIBERS_FILE` out of git (`.env` is in `.gitignore`);
   the bridge never logs passwords or AuthKeys.
-- The bridge makes outbound connections only; it opens no listening ports.
+- The bridge makes outbound connections only and opens no listening ports,
+  **unless the management API is enabled** (`API_KEY` set, transmitter mode) —
+  then it listens on `API_HOST`:`API_PORT` (default `127.0.0.1:8080`).
 - Only subscribe RICs you own or are authorized to receive — see the
   recommendation above.
 

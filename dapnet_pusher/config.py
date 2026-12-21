@@ -200,6 +200,10 @@ class Config:
     reconnect_min_seconds: float = 5.0
     reconnect_max_seconds: float = 300.0
     subscribers: list[SubscriberConfig] = field(default_factory=list)
+    subscribers_state_file: str = ""
+    api_key: str = ""
+    api_host: str = "127.0.0.1"
+    api_port: int = 8080
     dedupe_window_seconds: float = 600.0
     push_retries: int = 3
     push_retry_backoff: float = 2.0
@@ -251,6 +255,10 @@ class Config:
             reconnect_min_seconds=_float(env.get("RECONNECT_MIN_SECONDS"), cls.reconnect_min_seconds),
             reconnect_max_seconds=_float(env.get("RECONNECT_MAX_SECONDS"), cls.reconnect_max_seconds),
             subscribers=load_subscribers(env),
+            subscribers_state_file=env.get("SUBSCRIBERS_STATE_FILE", "").strip(),
+            api_key=env.get("API_KEY", ""),
+            api_host=env.get("API_HOST", cls.api_host).strip(),
+            api_port=_int(env.get("API_PORT"), cls.api_port),
             dedupe_window_seconds=_float(env.get("DEDUPE_WINDOW_SECONDS"), cls.dedupe_window_seconds),
             push_retries=_int(env.get("PUSH_RETRIES"), cls.push_retries),
             push_retry_backoff=_float(env.get("PUSH_RETRY_BACKOFF"), cls.push_retry_backoff),
@@ -292,6 +300,10 @@ class Config:
             problems.append("PUSH_RETRIES must be >= 1")
         if self.push_retry_backoff < 0:
             problems.append("PUSH_RETRY_BACKOFF must be >= 0")
+        if not 0 <= self.api_port <= 65535:
+            problems.append("API_PORT must be 0..65535 (0 = ephemeral port)")
+        if self.api_key and self.dapnet_mode != "transmitter":
+            problems.append("API_KEY requires DAPNET_MODE=transmitter (subscribers only exist there)")
 
         if self.dapnet_mode == "rest":
             if not self.dapnet_username:

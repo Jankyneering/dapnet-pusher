@@ -1,19 +1,26 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import os
+import re
+import secrets
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from . import __version__
-from .config import Config, SubscriberConfig
+from .api import ApiError, ManagementAPI
+from .config import MAX_RIC, Config, SubscriberConfig, _int_list, validate_push
 from .dapnet import Call, DapnetClient, DapnetError, NewsItem
 from .notify import Notification, NotifyError, create_notifier, notifier_from_mapping
 from .state import StateStore
 from .transmitter import PocsagMessage, TransmitterClient, TransmitterError
 
 log = logging.getLogger("dapnet_pusher.bridge")
+
+NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 def fingerprint(*parts: object) -> str:
@@ -28,6 +35,30 @@ def _iso(timestamp: datetime | None) -> str:
     return timestamp.isoformat() if timestamp else ""
 
 
+def _parse_int_list(value, what: str, lo: int, hi: int) -> list[int] | None:
+    try:
+        result = _int_list(value, what)
+    except ValueError as exc:
+        raise ApiError(400, str(exc)) from exc
+    if result is not None:
+        for number in result:
+            if not lo <= number <= hi:
+                raise ApiError(400, f"{what} value {number} out of range {lo}..{hi}")
+    return result
+
+
+def _parse_priority(value, default: int) -> int:
+    if value is None:
+        return default
+    try:
+        priority = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "priority must be an integer 1..5") from exc
+    if not 1 <= priority <= 5:
+        raise ApiError(400, "priority must be 1..5")
+    return priority
+
+
 @dataclass
 class Subscriber:
     name: str
@@ -35,6 +66,9 @@ class Subscriber:
     functions: set[int] | None
     notifier: object
     priority: int = 3
+    push: dict = field(default_factory=dict)
+    auth_hash: str = ""
+    managed: str = "static"  # "static" (config file) or "api" (self-service)
 
     def matches(self, message: PocsagMessage) -> bool:
         if self.rics is not None and message.ric not in self.rics:
@@ -42,6 +76,16 @@ class Subscriber:
         if self.functions is not None and message.function not in self.functions:
             return False
         return True
+
+    def public(self) -> dict:
+        return {
+            "name": self.name,
+            "rics": sorted(self.rics) if self.rics is not None else None,
+            "functions": sorted(self.functions) if self.functions is not None else None,
+            "priority": self.priority,
+            "managed": self.managed,
+            "push": dict(self.push),
+        }
 
 
 class Bridge:
@@ -70,53 +114,258 @@ class Bridge:
         self._now = now_func or (lambda: datetime.now(timezone.utc))
         self._stop = threading.Event()
         self._transmitter: TransmitterClient | None = None
-        self.subscribers: list[Subscriber] = []
+        self._api: ManagementAPI | None = None
+        self._subs_lock = threading.RLock()
+        self._subscribers: dict[str, Subscriber] = {}
         self.store.load()
         if self.mode == "rest":
             if self.store.watermark is None and not config.initial_backlog:
                 self.store.advance_watermark(self._now())
                 self.store.save()
         else:
-            self.subscribers = self._build_subscribers()
+            self._init_subscribers()
+            self._load_runtime_subscribers()
 
-    def _build_subscribers(self) -> list[Subscriber]:
+    @property
+    def api(self) -> ManagementAPI | None:
+        return self._api
+
+    @property
+    def subscribers(self) -> list[Subscriber]:
+        return self.snapshot_subscribers()
+
+    def snapshot_subscribers(self) -> list[Subscriber]:
+        with self._subs_lock:
+            return list(self._subscribers.values())
+
+    def get_subscriber_entry(self, name: str) -> Subscriber | None:
+        with self._subs_lock:
+            return self._subscribers.get(name)
+
+    def _runtime_path(self) -> str:
+        if self.config.subscribers_state_file:
+            return self.config.subscribers_state_file
+        directory = os.path.dirname(self.config.state_file)
+        return os.path.join(directory or ".", "subscribers.runtime.json")
+
+    def _init_subscribers(self) -> None:
         cfg = self.config
-        subscribers: list[Subscriber] = []
-
-        def build(sc: SubscriberConfig) -> Subscriber:
-            priority = sc.push.get("priority", cfg.default_priority)
-            try:
-                priority = int(priority)
-            except (TypeError, ValueError):
-                priority = cfg.default_priority
-            return Subscriber(
-                name=sc.name,
-                rics=set(sc.rics) if sc.rics is not None else None,
-                functions=set(sc.functions) if sc.functions is not None else None,
-                notifier=self._notifier_factory(sc.push),
-                priority=priority,
-            )
-
-        if cfg.subscribers:
-            for sc in cfg.subscribers:
-                subscribers.append(build(sc))
-        else:
-            subscribers.append(
-                Subscriber(
+        with self._subs_lock:
+            if cfg.subscribers:
+                for sc in cfg.subscribers:
+                    self._subscribers[sc.name] = self._build_subscriber(sc)
+            else:
+                self._subscribers["default"] = Subscriber(
                     name="default",
                     rics=set(cfg.watch_rics) if cfg.watch_rics else None,
                     functions=None,
                     notifier=self.notifier,
                     priority=cfg.default_priority,
+                    push=cfg.push_params(),
+                    managed="static",
                 )
+
+    def _build_subscriber(self, sc: SubscriberConfig) -> Subscriber:
+        priority = sc.push.get("priority", self.config.default_priority)
+        try:
+            priority = int(priority)
+        except (TypeError, ValueError):
+            priority = self.config.default_priority
+        return Subscriber(
+            name=sc.name,
+            rics=set(sc.rics) if sc.rics is not None else None,
+            functions=set(sc.functions) if sc.functions is not None else None,
+            notifier=self._notifier_factory(sc.push),
+            priority=priority,
+            push=dict(sc.push),
+            managed="static",
+        )
+
+    def _load_runtime_subscribers(self) -> None:
+        path = self._runtime_path()
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as exc:
+            log.warning("could not read runtime subscribers %s (%s); ignoring", path, exc)
+            return
+        entries = data.get("subscribers") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            return
+        with self._subs_lock:
+            for entry in entries:
+                try:
+                    name = str(entry.get("name") or "")
+                    if not NAME_PATTERN.match(name):
+                        raise ValueError(f"invalid name {name!r}")
+                    push = entry.get("push") or {}
+                    subscriber = Subscriber(
+                        name=name,
+                        rics=set(entry["rics"]) if entry.get("rics") is not None else None,
+                        functions=set(entry["functions"]) if entry.get("functions") is not None else None,
+                        notifier=self._notifier_factory(push),
+                        priority=int(entry.get("priority") or self.config.default_priority),
+                        push=dict(push),
+                        auth_hash=str(entry.get("auth_hash") or ""),
+                        managed="api",
+                    )
+                except Exception as exc:
+                    log.error("skipping invalid runtime subscriber entry in %s: %s", path, exc)
+                    continue
+                self._subscribers[name] = subscriber
+                log.info("loaded API subscriber %r from %s", name, path)
+
+    def _save_runtime_subscribers_locked(self) -> None:
+        path = self._runtime_path()
+        payload = {
+            "subscribers": [
+                {
+                    "name": subscriber.name,
+                    "rics": sorted(subscriber.rics) if subscriber.rics is not None else None,
+                    "functions": sorted(subscriber.functions) if subscriber.functions is not None else None,
+                    "push": subscriber.push,
+                    "priority": subscriber.priority,
+                    "auth_hash": subscriber.auth_hash,
+                }
+                for subscriber in self._subscribers.values()
+                if subscriber.managed == "api"
+            ]
+        }
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
+        os.replace(tmp_path, path)
+
+    def list_subscribers(self) -> list[dict]:
+        with self._subs_lock:
+            return [subscriber.public() for subscriber in self._subscribers.values()]
+
+    def get_subscriber(self, name: str) -> dict:
+        with self._subs_lock:
+            subscriber = self._subscribers.get(name)
+            if subscriber is None:
+                raise ApiError(404, f"subscriber {name!r} not found")
+            return subscriber.public()
+
+    def create_subscriber(self, body) -> tuple[dict, str]:
+        if not isinstance(body, dict):
+            raise ApiError(400, "JSON object body expected")
+        name = str(body.get("name") or "").strip()
+        if not NAME_PATTERN.match(name):
+            raise ApiError(400, f"invalid subscriber name {name!r} (use letters, digits, ., _, -)")
+        rics = _parse_int_list(body.get("rics"), "rics", 1, MAX_RIC)
+        functions = _parse_int_list(body.get("functions"), "functions", 0, 3)
+        push = body.get("push")
+        if not isinstance(push, dict):
+            raise ApiError(400, "a push object is required")
+        push = {str(key): value for key, value in push.items()}
+        push.setdefault("target", "ntfy")
+        problems: list[str] = []
+        validate_push(problems, str(push.get("target", "ntfy")), push)
+        if problems:
+            raise ApiError(400, "; ".join(problems))
+        priority = _parse_priority(body.get("priority", push.get("priority")), self.config.default_priority)
+        auth_key = str(body.get("auth_key") or "").strip() or secrets.token_urlsafe(24)
+        try:
+            notifier = self._notifier_factory(push)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        subscriber = Subscriber(
+            name=name,
+            rics=set(rics) if rics is not None else None,
+            functions=set(functions) if functions is not None else None,
+            notifier=notifier,
+            priority=priority,
+            push=dict(push),
+            auth_hash=hashlib.sha256(auth_key.encode("utf-8")).hexdigest(),
+            managed="api",
+        )
+        with self._subs_lock:
+            if name in self._subscribers:
+                raise ApiError(409, f"subscriber {name!r} already exists")
+            self._subscribers[name] = subscriber
+            self._save_runtime_subscribers_locked()
+        log.info("API subscriber %r registered (rics=%s)", name, subscriber.public()["rics"])
+        return subscriber.public(), auth_key
+
+    def update_subscriber(self, name: str, body) -> dict:
+        if not isinstance(body, dict):
+            raise ApiError(400, "JSON object body expected")
+        with self._subs_lock:
+            subscriber = self._subscribers.get(name)
+            if subscriber is None:
+                raise ApiError(404, f"subscriber {name!r} not found")
+            if subscriber.managed != "api":
+                raise ApiError(409, f"subscriber {name!r} is statically configured; edit SUBSCRIBERS_FILE instead")
+            if "rics" in body:
+                rics = _parse_int_list(body.get("rics"), "rics", 1, MAX_RIC)
+                subscriber.rics = set(rics) if rics is not None else None
+            if "functions" in body:
+                functions = _parse_int_list(body.get("functions"), "functions", 0, 3)
+                subscriber.functions = set(functions) if functions is not None else None
+            if "push" in body:
+                push = body.get("push")
+                if not isinstance(push, dict):
+                    raise ApiError(400, "push must be an object")
+                push = {str(key): value for key, value in push.items()}
+                push.setdefault("target", str(subscriber.push.get("target", "ntfy")))
+                problems: list[str] = []
+                validate_push(problems, str(push.get("target", "ntfy")), push)
+                if problems:
+                    raise ApiError(400, "; ".join(problems))
+                try:
+                    subscriber.notifier = self._notifier_factory(push)
+                except ValueError as exc:
+                    raise ApiError(400, str(exc)) from exc
+                subscriber.push = dict(push)
+            if "priority" in body:
+                subscriber.priority = _parse_priority(body.get("priority"), subscriber.priority)
+            self._save_runtime_subscribers_locked()
+            log.info("API subscriber %r updated: %s", name, subscriber.public())
+            return subscriber.public()
+
+    def delete_subscriber(self, name: str) -> None:
+        with self._subs_lock:
+            subscriber = self._subscribers.get(name)
+            if subscriber is None:
+                raise ApiError(404, f"subscriber {name!r} not found")
+            if subscriber.managed != "api":
+                raise ApiError(409, f"subscriber {name!r} is statically configured; edit SUBSCRIBERS_FILE instead")
+            del self._subscribers[name]
+            self._save_runtime_subscribers_locked()
+        log.info("API subscriber %r deleted", name)
+
+    def start_api(self) -> None:
+        if self.mode != "transmitter" or not self.config.api_key or self._api is not None:
+            return
+        api = ManagementAPI(self, self.config.api_host, self.config.api_port, self.config.api_key)
+        try:
+            api.start()
+        except OSError as exc:
+            log.error(
+                "management API failed to start on %s:%d: %s (bridge continues without API)",
+                self.config.api_host, self.config.api_port, exc,
             )
-        return subscribers
+            return
+        self._api = api
+
+    def stop_api(self) -> None:
+        api = self._api
+        self._api = None
+        if api is not None:
+            api.stop()
 
     def stop(self) -> None:
         self._stop.set()
         transmitter = self._transmitter
         if transmitter is not None:
             transmitter.close()
+        self.stop_api()
 
     def _wants_calls(self) -> bool:
         return self.config.watch_all or bool(self.config.watch_callsigns)
@@ -244,7 +493,7 @@ class Bridge:
         cfg = self.config
         now = self._now()
         sent = 0
-        for subscriber in self.subscribers:
+        for subscriber in self.snapshot_subscribers():
             if not subscriber.matches(message):
                 continue
             fp = fingerprint("pocsag", subscriber.name, message.ric, message.function, message.text)
@@ -308,7 +557,11 @@ class Bridge:
 
     def run(self) -> None:
         if self.mode == "transmitter":
-            self.run_transmitter()
+            self.start_api()
+            try:
+                self.run_transmitter()
+            finally:
+                self.stop_api()
         else:
             self.run_rest()
 
@@ -341,7 +594,7 @@ class Bridge:
             cfg.transmitter_host,
             cfg.transmitter_port,
             cfg.transmitter_callsign,
-            [s.name for s in self.subscribers],
+            [subscriber.name for subscriber in self.snapshot_subscribers()],
         )
         backoff = cfg.reconnect_min_seconds
         while not self._stop.is_set():
