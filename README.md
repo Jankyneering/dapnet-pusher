@@ -83,21 +83,28 @@ Identical `(subscriber, RIC, function, text)` messages are suppressed for
 repeats don't spam; pushes are retried `PUSH_RETRIES` times with backoff
 before a message is dropped (it was already acked at protocol level).
 
-## Subscriber self-service API (transmitter mode, optional)
+## Subscriber self-service API + web UI (transmitter mode, optional)
 
 Instead of editing `SUBSCRIBERS` and restarting, subscribers can enroll
-themselves and manage their own RIC watch list through an optional HTTP API,
-enabled by setting `API_KEY` (disabled by default — no listening socket
-otherwise):
+themselves and manage their own RIC watch list — via the JSON API **or the
+built-in mini web UI** served at `http://<host>:<port>/` (same port as the
+API, enabled by setting `API_KEY`; disabled by default — no listening socket
+otherwise). The UI offers status, subscriber list, enroll/edit forms, test
+push and delete; sign in with the operator `API_KEY`, or with your personal
+`auth_key` plus your subscriber name. The key is kept in `sessionStorage`
+only and sent as the `X-API-Key` header.
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
+| `GET /` , `GET /ui/*` | none (login page) | web UI (HTML/JS/CSS, strict CSP) |
 | `GET /health` | none | liveness + mode |
+| `GET /status` | operator `API_KEY` | mode, version, link state, subscriber counts, uptime |
 | `GET /subscribers` | operator `API_KEY` | list all subscribers |
 | `POST /subscribers` | operator `API_KEY` | enroll a new subscriber (name, rics, functions, push); returns its personal `auth_key` (shown once) |
 | `GET /subscribers/{name}` | operator key or the subscriber's own `auth_key` | read one watch list |
 | `PUT /subscribers/{name}` | operator key or own `auth_key` | update own rics/functions/push/priority |
 | `DELETE /subscribers/{name}` | operator key or own `auth_key` | remove own subscription |
+| `POST /subscribers/{name}/test` | operator key or own `auth_key` | send a test notification to that subscriber |
 
 ```bash
 # enroll (operator shares API_KEY with trusted subscribers):
@@ -115,9 +122,27 @@ curl -X PUT http://127.0.0.1:8080/subscribers/alice \
 API-created subscribers persist to `SUBSCRIBERS_STATE_FILE` (default
 `<STATE_FILE dir>/subscribers.runtime.json`) and survive restarts; static
 `SUBSCRIBERS` entries stay operator-managed and are read-only via the API.
-Default bind is `127.0.0.1`; for LAN access set `API_HOST=0.0.0.0` and publish
-the port in compose — only on trusted networks, behind TLS if exposed further.
-See [docs/SUBSCRIBERS.md](docs/SUBSCRIBERS.md) for the full guide.
+Default bind is `127.0.0.1`.
+
+### Exposing the API/UI safely (e.g. temporary internet access for development)
+
+Guardrails built in: `API_KEY` must be ≥ 16 chars (≥ 24 for remote binding);
+a non-loopback `API_HOST` requires the explicit `API_ALLOW_REMOTE=true`
+opt-in (config error otherwise); failed logins are rate-limited per client IP
+(10 failures / 5 min → `429`); all responses carry `nosniff`, `X-Frame-Options:
+DENY`, `no-store` and (for the UI) a strict CSP; request bodies are size-capped
+and connections time out. Built-in TLS is available via `API_TLS_CERT` +
+`API_TLS_KEY` (min TLS 1.2).
+
+Recommendations, in order: **1)** don't expose it publicly at all — use
+Tailscale/WireGuard; **2)** if you must, serve HTTPS (built-in TLS or an
+HTTPS reverse proxy) — never plain HTTP over the internet, since the API key
+would transit in cleartext; **3)** use a unique random `API_KEY` (never reuse
+your DAPNET password or transmitter AuthKey); **4)** restrict source IPs at
+the firewall/reverse proxy where possible; **5)** treat it as temporary:
+watch the logs for `429` rate-limit warnings and disable it when done
+(unset `API_KEY`/`API_ALLOW_REMOTE`, restart). See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the full checklist.
 
 ## REST mode — callsign/rubric filtering without a transmitter account
 
@@ -169,7 +194,8 @@ annotated full list).
 | `RECONNECT_MIN_SECONDS` / `RECONNECT_MAX_SECONDS` | `5` / `300` | reconnect backoff |
 | `WATCH_RICS` | — | RIC allowlist for the default subscriber (decimal or 0x-hex) |
 | `SUBSCRIBERS` / `SUBSCRIBERS_FILE` | — | JSON array of subscribers (see above) |
-| `API_KEY` / `API_HOST` / `API_PORT` | — / `127.0.0.1` / `8080` | management API for subscriber self-service (transmitter mode only) |
+| `API_KEY` / `API_HOST` / `API_PORT` | — / `127.0.0.1` / `8080` | management API + web UI for subscriber self-service (transmitter mode only) |
+| `API_ALLOW_REMOTE` / `API_TLS_CERT` / `API_TLS_KEY` | `false` / — / — | remote-binding opt-in interlock; built-in TLS for the API/UI |
 | `SUBSCRIBERS_STATE_FILE` | `<STATE_FILE dir>/subscribers.runtime.json` | persistence for API-created subscribers |
 | `DEDUPE_WINDOW_SECONDS` | `600` | stream-mode dedupe window |
 | `PUSH_RETRIES` / `PUSH_RETRY_BACKOFF` | `3` / `2` | push retry policy (stream mode) |

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dapnet-pusher</title>
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <header>
+    <h1>dapnet-pusher</h1>
+    <span id="status-pill" class="pill">connecting…</span>
+    <button id="logout" class="secondary hidden" type="button">Log out</button>
+  </header>
+
+  <main>
+    <section id="login" class="card">
+      <h2>Sign in</h2>
+      <p class="muted">Enter the operator <code>API_KEY</code>, or your personal subscriber
+        <code>auth_key</code> (then your subscriber name).</p>
+      <form id="login-form">
+        <label>API key
+          <input id="login-key" type="password" autocomplete="off" required>
+        </label>
+        <label id="login-name-wrap" class="hidden">Subscriber name
+          <input id="login-name" type="text" autocomplete="off">
+        </label>
+        <button type="submit">Sign in</button>
+      </form>
+      <p id="login-error" class="error hidden"></p>
+    </section>
+
+    <section id="app" class="hidden">
+      <div class="card" id="status-card">
+        <h2>Status</h2>
+        <dl id="status-list" class="status-grid"></dl>
+      </div>
+
+      <div class="card">
+        <h2>Subscribers</h2>
+        <p id="subs-note" class="muted"></p>
+        <table id="subs-table">
+          <thead>
+            <tr><th>Name</th><th>RICs</th><th>Functions</th><th>Push</th><th>Managed</th><th></th></tr>
+          </thead>
+          <tbody id="subs-body"></tbody>
+        </table>
+      </div>
+
+      <div class="card" id="enroll-card">
+        <h2 id="form-title">Enroll a subscriber</h2>
+        <form id="sub-form">
+          <div class="grid">
+            <label>Name
+              <input id="f-name" type="text" pattern="[A-Za-z0-9_.-]{1,64}" required>
+            </label>
+            <label>RICs (comma-separated, empty = all)
+              <input id="f-rics" type="text" placeholder="1004, 4520">
+            </label>
+            <label>Function bits (comma-separated, empty = all)
+              <input id="f-functions" type="text" placeholder="3">
+            </label>
+            <label>Priority (1–5)
+              <input id="f-priority" type="number" min="1" max="5" value="3">
+            </label>
+            <label>Push target
+              <select id="f-target">
+                <option value="ntfy">ntfy</option>
+                <option value="gotify">Gotify</option>
+                <option value="pushover">Pushover</option>
+                <option value="telegram">Telegram</option>
+                <option value="webhook">Webhook</option>
+              </select>
+            </label>
+          </div>
+          <div id="target-fields" class="grid"></div>
+          <div class="actions">
+            <button type="submit" id="f-submit">Save subscriber</button>
+            <button type="button" id="f-cancel" class="secondary hidden">Cancel edit</button>
+          </div>
+        </form>
+        <div id="authkey-box" class="hidden">
+          <p class="ok">Subscriber enrolled. Copy this personal <code>auth_key</code> now —
+            it is shown only once:</p>
+          <p><code id="authkey-value"></code>
+            <button type="button" id="authkey-copy" class="secondary">Copy</button></p>
+        </div>
+        <p id="form-error" class="error hidden"></p>
+        <p id="form-ok" class="ok hidden"></p>
+      </div>
+    </section>
+  </main>
+
+  <script src="/ui/app.js"></script>
+</body>
+</html>

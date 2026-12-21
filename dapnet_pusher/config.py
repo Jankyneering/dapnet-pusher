@@ -204,6 +204,9 @@ class Config:
     api_key: str = ""
     api_host: str = "127.0.0.1"
     api_port: int = 8080
+    api_allow_remote: bool = False
+    api_tls_cert: str = ""
+    api_tls_key: str = ""
     dedupe_window_seconds: float = 600.0
     push_retries: int = 3
     push_retry_backoff: float = 2.0
@@ -259,6 +262,9 @@ class Config:
             api_key=env.get("API_KEY", ""),
             api_host=env.get("API_HOST", cls.api_host).strip(),
             api_port=_int(env.get("API_PORT"), cls.api_port),
+            api_allow_remote=_bool(env.get("API_ALLOW_REMOTE")),
+            api_tls_cert=env.get("API_TLS_CERT", "").strip(),
+            api_tls_key=env.get("API_TLS_KEY", "").strip(),
             dedupe_window_seconds=_float(env.get("DEDUPE_WINDOW_SECONDS"), cls.dedupe_window_seconds),
             push_retries=_int(env.get("PUSH_RETRIES"), cls.push_retries),
             push_retry_backoff=_float(env.get("PUSH_RETRY_BACKOFF"), cls.push_retry_backoff),
@@ -304,6 +310,20 @@ class Config:
             problems.append("API_PORT must be 0..65535 (0 = ephemeral port)")
         if self.api_key and self.dapnet_mode != "transmitter":
             problems.append("API_KEY requires DAPNET_MODE=transmitter (subscribers only exist there)")
+        if self.api_key:
+            if len(self.api_key) < 16:
+                problems.append("API_KEY must be at least 16 characters")
+            loopback = self.api_host.lower() in ("127.0.0.1", "localhost", "::1")
+            if not loopback:
+                if not self.api_allow_remote:
+                    problems.append(
+                        f"API_HOST {self.api_host!r} is not loopback; set API_ALLOW_REMOTE=true "
+                        "to explicitly allow remote exposure"
+                    )
+                if len(self.api_key) < 24:
+                    problems.append("API_KEY must be at least 24 characters for remote exposure")
+            if bool(self.api_tls_cert) != bool(self.api_tls_key):
+                problems.append("API_TLS_CERT and API_TLS_KEY must be set together")
 
         if self.dapnet_mode == "rest":
             if not self.dapnet_username:

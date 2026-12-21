@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -115,6 +116,8 @@ class Bridge:
         self._stop = threading.Event()
         self._transmitter: TransmitterClient | None = None
         self._api: ManagementAPI | None = None
+        self._link_online = False
+        self._started_at = time.monotonic()
         self._subs_lock = threading.RLock()
         self._subscribers: dict[str, Subscriber] = {}
         self.store.load()
@@ -270,7 +273,11 @@ class Bridge:
         if problems:
             raise ApiError(400, "; ".join(problems))
         priority = _parse_priority(body.get("priority", push.get("priority")), self.config.default_priority)
-        auth_key = str(body.get("auth_key") or "").strip() or secrets.token_urlsafe(24)
+        auth_key = str(body.get("auth_key") or "").strip()
+        if auth_key and len(auth_key) < 16:
+            raise ApiError(400, "auth_key must be at least 16 characters (or omit it to auto-generate)")
+        if not auth_key:
+            auth_key = secrets.token_urlsafe(24)
         try:
             notifier = self._notifier_factory(push)
         except ValueError as exc:
@@ -343,7 +350,14 @@ class Bridge:
     def start_api(self) -> None:
         if self.mode != "transmitter" or not self.config.api_key or self._api is not None:
             return
-        api = ManagementAPI(self, self.config.api_host, self.config.api_port, self.config.api_key)
+        api = ManagementAPI(
+            self,
+            self.config.api_host,
+            self.config.api_port,
+            self.config.api_key,
+            tls_cert=self.config.api_tls_cert,
+            tls_key=self.config.api_tls_key,
+        )
         try:
             api.start()
         except OSError as exc:
@@ -359,6 +373,33 @@ class Bridge:
         self._api = None
         if api is not None:
             api.stop()
+
+    def status(self) -> dict:
+        subscribers = self.snapshot_subscribers()
+        return {
+            "mode": self.mode,
+            "version": __version__,
+            "link": ("online" if self._link_online else "offline") if self.mode == "transmitter" else "rest",
+            "subscribers": len(subscribers),
+            "api_subscribers": sum(1 for subscriber in subscribers if subscriber.managed == "api"),
+            "uptime_seconds": int(time.monotonic() - self._started_at),
+        }
+
+    def send_test_notification(self, name: str) -> None:
+        with self._subs_lock:
+            subscriber = self._subscribers.get(name)
+            if subscriber is None:
+                raise ApiError(404, f"subscriber {name!r} not found")
+        notification = Notification(
+            title="DAPNET test",
+            message=f"Test notification for subscriber {name}",
+            footer="sent from the dapnet-pusher web UI / API",
+            priority=subscriber.priority,
+            extra={"kind": "test", "subscriber": name},
+        )
+        if not self._push_with_retries(subscriber.notifier, notification):
+            raise ApiError(502, f"test push to {name!r} failed")
+        log.info("sent test notification to %r", name)
 
     def stop(self) -> None:
         self._stop.set()
@@ -610,6 +651,7 @@ class Bridge:
             self._transmitter = client
             try:
                 client.connect()
+                self._link_online = True
                 backoff = cfg.reconnect_min_seconds
                 while not self._stop.is_set():
                     message = client.read_message(
@@ -626,6 +668,7 @@ class Bridge:
             except Exception:
                 log.exception("unexpected error on transmitter link")
             finally:
+                self._link_online = False
                 client.close()
                 self._transmitter = None
             if self._stop.is_set():

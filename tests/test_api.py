@@ -17,7 +17,7 @@ from dapnet_pusher.transmitter import PocsagMessage
 from .fakes import Clock, make_config
 
 T0 = datetime.now(timezone.utc)
-OPERATOR_KEY = "operator-secret"
+OPERATOR_KEY = "operator-secret-key-123"
 
 
 def make_message(ric=1004, function=3, text="hi", seq=0):
@@ -224,18 +224,28 @@ class ManagementApiTest(ApiTestBase):
         self.make_bridge()
         status, response = self.request(
             "POST", "/subscribers", key=OPERATOR_KEY,
-            body={"name": "alice", "auth_key": "alice-own-key", "rics": [1004],
+            body={"name": "alice", "auth_key": "alice-own-key-12345", "rics": [1004],
                   "push": {"target": "webhook", "webhook_url": "http://push.local/alice"}},
         )
         self.assertEqual(status, 201)
-        self.assertEqual(response["auth_key"], "alice-own-key")
+        self.assertEqual(response["auth_key"], "alice-own-key-12345")
 
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/subscribers/alice", method="GET"
         )
-        request.add_header("Authorization", "Bearer alice-own-key")
+        request.add_header("Authorization", "Bearer alice-own-key-12345")
         with urllib.request.urlopen(request, timeout=5) as response:
             self.assertEqual(response.status, 200)
+
+    def test_short_custom_auth_key_rejected(self):
+        self.make_bridge()
+        status, body = self.request(
+            "POST", "/subscribers", key=OPERATOR_KEY,
+            body={"name": "alice", "auth_key": "short", "rics": [1004],
+                  "push": {"target": "webhook", "webhook_url": "http://push.local/alice"}},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("auth_key", body["error"])
 
     def test_registrations_persist_across_restarts(self):
         bridge = self.make_bridge()

@@ -160,6 +160,41 @@ for the full endpoint reference and curl examples. Deployment notes:
 - `API_KEY` in rest mode is a configuration error; if the API port is taken,
   the bridge logs it and keeps running without the API.
 
+## Exposing the management API + web UI safely (temporary internet access)
+
+The API and the mini web UI (`http://host:port/`) share one port and one auth
+model. Built-in guardrails: minimum `API_KEY` length (16 chars, 24 for remote
+binding), an explicit `API_ALLOW_REMOTE=true` interlock for any non-loopback
+`API_HOST` (config error otherwise), per-IP rate limiting of failed logins
+(10 failures / 5 min → `429`), security headers on every response
+(`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+`Cache-Control: no-store`), a strict CSP on the UI, request-size caps and
+connection timeouts. Subscriber-chosen `auth_key`s must be ≥ 16 chars;
+auto-generated ones are 32 chars.
+
+Safe exposure options, best first:
+
+1. **VPN overlay (recommended):** Tailscale/WireGuard on the host and your
+   dev machines — the API never touches the public internet, no TLS needed.
+2. **Built-in TLS:** set `API_TLS_CERT` + `API_TLS_KEY` (PEM files, min TLS
+   1.2) and publish the port. Get a certificate from Let's Encrypt or use a
+   self-signed one for development (`curl -k` / browser warning). When mounting
+   the files into the container, make sure they are readable by the container
+   user (uid 10001) — e.g. `chmod 644 key.pem` or `chown 10001:10001` — openssl
+   creates private keys as `0600`, which the non-root container user cannot
+   read (the API then logs `Permission denied` and the bridge continues
+   without it).
+3. **HTTPS reverse proxy** (Caddy/nginx) in front, which also gives you
+   source-IP allowlists and extra rate limiting.
+
+Never expose plain HTTP to the internet: the API key transits in cleartext.
+Use a unique random `API_KEY` — never reuse your DAPNET password or
+transmitter AuthKey. Restrict source IPs at the firewall/proxy where
+possible. For temporary development exposure: enable it, verify, watch
+`docker compose logs` for `rate limiting API auth failures` warnings, and
+**disable it when done** (unset `API_KEY` and `API_ALLOW_REMOTE`, restart) —
+the bridge returns to outbound-only operation.
+
 ## State, volumes and resets
 
 - Dedupe state lives in `STATE_FILE` (default `/data/state.json` inside the

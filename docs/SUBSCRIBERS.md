@@ -239,6 +239,20 @@ LAN. The API only exists in transmitter mode; setting `API_KEY` in rest mode
 is a configuration error. If the API port is already in use, the bridge logs
 the error and continues without the API.
 
+### Web UI
+
+The same port serves a mini web UI at `http://<host>:<port>/` — no separate
+install. Sign in with the operator `API_KEY` (full view: status, all
+subscribers, enroll/edit/delete, test push) or with your personal `auth_key`
+plus your subscriber name (own watch list only). The key is held in
+`sessionStorage` (cleared when the tab closes) and sent as the `X-API-Key`
+header on each request. Subscriber-chosen `auth_key`s must be at least 16
+characters; omitting `auth_key` at enrollment auto-generates a 32-character
+one. See [DEPLOYMENT.md](DEPLOYMENT.md#exposing-the-management-api--web-ui-safely-temporary-internet-access)
+before exposing the UI beyond localhost — it lists the built-in guardrails
+(key length rules, remote-binding interlock, rate limiting, security headers,
+CSP) and the recommended exposure methods (VPN first, TLS always).
+
 ## Writing a receiver (ESP32 dot-matrix and friends)
 
 The `webhook` target POSTs one JSON object per message to your URL:
