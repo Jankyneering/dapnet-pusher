@@ -83,6 +83,13 @@ class StateStoreTest(unittest.TestCase):
         self.assertTrue(store.is_seen("fp3"))
         self.assertFalse(store.is_seen("fp0"))
 
+    def test_seen_recently_window(self):
+        store = StateStore(self.path)
+        store.mark_seen("fp", ago(seconds=30))
+        self.assertTrue(store.seen_recently("fp", NOW, window_seconds=60))
+        self.assertFalse(store.seen_recently("fp", NOW, window_seconds=10))
+        self.assertFalse(store.seen_recently("unknown", NOW, window_seconds=60))
+
     def test_save_is_atomic_no_tmp_left(self):
         store = StateStore(self.path)
         store.mark_seen("fp", NOW)

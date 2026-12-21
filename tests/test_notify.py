@@ -8,6 +8,7 @@ from dapnet_pusher.notify import (
     Notification,
     NotifyError,
     create_notifier,
+    notifier_from_mapping,
 )
 
 from .fakes import FakeOpener, FakeResponse, http_error, make_config
@@ -150,6 +151,42 @@ class NotifyTest(unittest.TestCase):
         notifier = create_notifier(cfg, opener=opener)
         with self.assertRaises(NotifyError):
             notifier.send(self.notification)
+
+
+class NotifierFromMappingTest(unittest.TestCase):
+    def test_ntfy_from_dict(self):
+        opener = FakeOpener()
+        notifier = notifier_from_mapping(
+            {"target": "ntfy", "ntfy_url": "https://ntfy.example/", "ntfy_topic": "topic", "ntfy_token": "tok"},
+            opener=opener,
+        )
+        notifier.send(Notification(title="t", message="m"))
+        request = opener.requests[0]
+        self.assertEqual(request.full_url, "https://ntfy.example")
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["topic"], "topic")
+        self.assertEqual(request.headers["Authorization"], "Bearer tok")
+
+    def test_webhook_from_dict_with_defaults(self):
+        opener = FakeOpener()
+        notifier = notifier_from_mapping(
+            {"target": "webhook", "webhook_url": "http://push.local/hook"}, opener=opener
+        )
+        notifier.send(Notification(title="t", message="m", extra={"kind": "pocsag"}))
+        request = opener.requests[0]
+        self.assertEqual(request.full_url, "http://push.local/hook")
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["extra"], {"kind": "pocsag"})
+
+    def test_unknown_target_raises(self):
+        with self.assertRaises(ValueError):
+            notifier_from_mapping({"target": "nope"})
+
+    def test_missing_target_defaults_to_ntfy(self):
+        opener = FakeOpener()
+        notifier = notifier_from_mapping({"ntfy_topic": "t"}, opener=opener)
+        notifier.send(Notification(title="t", message="m"))
+        self.assertEqual(opener.requests[0].full_url, "https://ntfy.sh")
 
 
 if __name__ == "__main__":

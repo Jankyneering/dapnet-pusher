@@ -1,31 +1,94 @@
 # dapnet-pusher
 
-A small, dependency-free bridge that polls the [DAPNET](https://hampager.de) core
-REST API and forwards pages addressed to you as **push notifications** to your
-phone or desktop. Run it in Docker and your DAPNET pages arrive as ordinary push
-notifications — no POCSAG pager required.
+A small, dependency-free bridge that receives [DAPNET](https://hampager.de)
+pages and forwards them as **push notifications** to your phone, desktop or
+ESP32 display. Run it in Docker. Two input modes:
+
+- **`rest`** (default): polls the DAPNET core REST API and filters by
+  callsign/rubric — works with your normal DAPNET login, no special account.
+- **`transmitter`**: logs into a core node over the legacy **transmitter TCP
+  protocol** (port 43434) exactly like a real POCSAG transmitter — but instead
+  of transmitting RF, it acknowledges each call and pushes it to subscribers.
+  The bridge sits in your geographic zone (its transmitter groups/timeslots)
+  and sees every call routed there, at **RIC level**.
 
 ```
-DAPNET core ──GET /calls, /news──▶ dapnet-pusher ──POST──▶ ntfy / Gotify / Pushover / Telegram / webhook ──▶ your phone
+rest mode:      DAPNET core :8080 ──GET /calls,/news──▶ filter (callsigns/rubrics) ──▶ push
+transmitter:    DAPNET core :43434 ──TCP call stream (all RICs of the zone)──▶ filter (per-subscriber RICs) ──▶ push
+                                                        │
+                                                        └──▶ ntfy / Gotify / Pushover / Telegram / webhook ──▶ phone, ESP32, ...
 ```
 
-## How it works
+## Transmitter mode — receive-only "transmitter" in your zone
 
-- Polls `GET {DAPNET_URL}/calls` (and `/news` if you watch rubrics) with HTTP
-  basic auth using your normal DAPNET username/password. Any authenticated
-  DAPNET user may read the recent call list; the bridge filters it client-side
-  down to the callsigns/rubrics you configure.
-- The core retains calls for ~24 h (configurable on the core, default
-  `callExpirationTimeInMinutes: 1440`), so a poll interval of 30–120 s is safe
-  and short downtimes do not lose pages.
-- New messages are deduplicated with a fingerprint (timestamp + text +
-  recipients) and a timestamp watermark, persisted to `STATE_FILE` on a Docker
-  volume — restarts do not re-notify old pages.
-- On first start the existing backlog is skipped (set `INITIAL_BACKLOG=true` to
-  push it instead).
-- If a push fails, the message is **not** marked as seen and is retried on the
-  next poll.
-- Emergency calls are pushed with maximum priority and a 🚨 marker.
+With `DAPNET_MODE=transmitter` the bridge speaks the client side of the
+protocol implemented by the DAPNET core (`transmission.ServerHandler`):
+
+1. TCP connect to your zone's core node (port 43434) and send the auth line
+   `[<device> v<version> <callsign> <authkey>]`.
+2. Time-sync loops (`2:<time>` → answer `<line>:0000` + `+`), optional clock
+   order (`3:...` → `+`), timeslots (`4:<slots>` → `+`) — link is ONLINE.
+3. The master sends one call at a time as
+   `#<seq> <type>:<speed>:<ric-hex>:<function>:<text>` and waits for the ack
+   `#<seq+1 mod 256> +`. The bridge acks immediately and routes the message to
+   matching subscribers. Numeric (type 5) messages such as pager time sync are
+   acked but skipped by default.
+4. On link loss it reconnects with exponential backoff; TCP keepalive detects
+   dead peers. Lines are `\n`-delimited US-ASCII, max 2048 bytes (core framing).
+
+**Requirements:** a transmitter account (callsign + AuthKey) from the DAPNET
+admins, and the host:port of your zone's core node (ask your zone admin).
+The protocol regex requires an **alphanumeric AuthKey** and an
+**alphanumeric + underscore callsign**. The feed contains every call routed to
+your transmitter's groups/timeslots — all RICs of the zone, not just yours.
+
+### Subscribers: who gets which RICs
+
+In transmitter mode you configure **subscribers**, each with their own
+allowlist and push target (`SUBSCRIBERS` JSON env var or `SUBSCRIBERS_FILE`):
+
+```json
+[
+  {"name": "alice", "rics": [1004, 4520], "functions": [3],
+   "push": {"target": "ntfy", "ntfy_topic": "alice-dapnet", "priority": 4}},
+  {"name": "shack-screen",
+   "push": {"target": "webhook", "webhook_url": "http://192.168.1.50:8080/page"}}
+]
+```
+
+- `rics`: decimal RIC allowlist (21-bit, 1..2097151). **Omit it and the
+  subscriber receives every RIC** (device-side filtering).
+- `functions`: optional POCSAG function-bit filter (0..3).
+- `push`: any of the five targets; keys mirror the env var names in lowercase.
+- Without `SUBSCRIBERS`, a single default subscriber is built from
+  `PUSH_TARGET`/`WATCH_RICS` (empty `WATCH_RICS` = all RICs).
+
+**Recommendation — filter at the bridge, not on the device.** On RF every
+pager in range physically hears everything and filters by RIC; that is a
+property of the medium, not a design goal. Push notifications are unicast:
+sending the whole zone feed to every subscriber redistributes *other people's*
+pages (personal messages, emergency traffic) to non-addressees, wakes their
+devices for nothing and spams their topics. Give each subscriber only the RICs
+they own or are authorized for. Device-side filtering (a subscriber without
+`rics`) is reasonable only for a single user who owns all the RICs involved
+and accepts seeing the zone's remaining traffic.
+
+Identical `(subscriber, RIC, function, text)` messages are suppressed for
+`DEDUPE_WINDOW_SECONDS` (default 600 s) so retransmissions and cyclic rubric
+repeats don't spam; pushes are retried `PUSH_RETRIES` times with backoff
+before a message is dropped (it was already acked at protocol level).
+
+## REST mode — callsign/rubric filtering without a transmitter account
+
+`DAPNET_MODE=rest` polls `GET {DAPNET_URL}/calls` (and `/news`) with HTTP basic
+auth using your normal DAPNET username/password. Any authenticated user may
+read the recent call list; the bridge filters client-side by `WATCH_CALLSIGNS`
+/ `WATCH_RUBRICS` / `WATCH_ALL`. Note this API works at **callsign level** —
+RICs are not exposed to normal users — so RIC-exact filtering needs
+transmitter mode. The core retains calls ~24 h, so a 30–120 s poll interval is
+safe. Dedupe uses a persisted watermark + fingerprints; the first-start
+backlog is skipped unless `INITIAL_BACKLOG=true`; failed pushes are retried on
+the next poll. Emergency calls get max priority and a 🚨 marker.
 
 ## Quick start
 
@@ -33,21 +96,18 @@ DAPNET core ──GET /calls, /news──▶ dapnet-pusher ──POST──▶ n
 git clone https://github.com/Jankyneering/dapnet-pusher.git
 cd dapnet-pusher
 cp .env.example .env
-$EDITOR .env        # set DAPNET_USERNAME, DAPNET_PASSWORD, WATCH_CALLSIGNS, NTFY_TOPIC
+$EDITOR .env        # pick a mode, fill in credentials and push target
 docker compose up -d --build
 docker compose logs -f
 ```
 
-Then subscribe to your topic:
+- **rest mode**: set `DAPNET_USERNAME`, `DAPNET_PASSWORD`, `WATCH_CALLSIGNS`.
+- **transmitter mode**: set `DAPNET_MODE=transmitter`, `TRANSMITTER_HOST`,
+  `TRANSMITTER_PORT`, `TRANSMITTER_CALLSIGN`, `TRANSMITTER_AUTHKEY`, and either
+  `WATCH_RICS` + one push target or a `SUBSCRIBERS` JSON array.
 
-- **ntfy**: install the ntfy app (Android/iOS) or use the web app, subscribe to
-  the topic you set in `NTFY_TOPIC` (on `https://ntfy.sh` or your own server).
-  Pick a long random topic name — on ntfy.sh a topic is effectively a password.
-- **Gotify / Pushover / Telegram / webhook**: set `PUSH_TARGET` and the
-  corresponding variables in `.env` (see `.env.example`).
-
-Send yourself a test page from the DAPNET web interface (hampager.de) to your
-own callsign and watch it arrive.
+Then subscribe to your topic/target (ntfy app, Gotify app, Pushover, Telegram
+chat, or point a webhook at your ESP32's HTTP endpoint).
 
 ## Configuration
 
@@ -56,31 +116,35 @@ annotated full list).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DAPNET_URL` | `http://www.hampager.de:8080` | DAPNET core REST API base URL |
-| `DAPNET_USERNAME` / `DAPNET_PASSWORD` | — | Your DAPNET account (required) |
-| `DAPNET_POLL_INTERVAL` | `60` | Poll interval in seconds |
-| `DAPNET_TIMEOUT` | `15` | HTTP timeout in seconds |
-| `WATCH_CALLSIGNS` | — | Comma-separated callsigns to forward pages for |
-| `WATCH_RUBRICS` | — | Comma-separated rubric names to forward news for |
-| `WATCH_ALL` | `false` | Forward every call on the network |
-| `INITIAL_BACKLOG` | `false` | Also push calls that already exist on first start |
-| `OVERLAP_SECONDS` | `300` | Re-check window behind the watermark (clock skew, retries) |
-| `STATE_FILE` | `/data/state.json` | Dedupe state file (put it on a volume) |
-| `PUSH_TARGET` | `ntfy` | `ntfy`, `gotify`, `pushover`, `telegram` or `webhook` |
-| `PUSH_PRIORITY` | `3` | Default priority 1–5 (emergency calls always use 5) |
+| `DAPNET_MODE` | `rest` | `rest` or `transmitter` |
+| `DAPNET_URL` | `http://www.hampager.de:8080` | core REST API base URL (rest mode) |
+| `DAPNET_USERNAME` / `DAPNET_PASSWORD` | — | DAPNET account (rest mode) |
+| `DAPNET_POLL_INTERVAL` / `DAPNET_TIMEOUT` | `60` / `15` | poll interval / HTTP timeout (seconds) |
+| `WATCH_CALLSIGNS` / `WATCH_RUBRICS` / `WATCH_ALL` | — | rest-mode filter |
+| `TRANSMITTER_HOST` / `TRANSMITTER_PORT` | — / `43434` | core node for transmitter mode |
+| `TRANSMITTER_CALLSIGN` / `TRANSMITTER_AUTHKEY` | — | transmitter account |
+| `TRANSMITTER_DEVICE` / `TRANSMITTER_VERSION` | `dapnet-pusher` / pkg version | reported to the core |
+| `TRANSMITTER_INCLUDE_NUMERIC` | `false` | also push type-5 numeric messages |
+| `RECONNECT_MIN_SECONDS` / `RECONNECT_MAX_SECONDS` | `5` / `300` | reconnect backoff |
+| `WATCH_RICS` | — | RIC allowlist for the default subscriber (decimal or 0x-hex) |
+| `SUBSCRIBERS` / `SUBSCRIBERS_FILE` | — | JSON array of subscribers (see above) |
+| `DEDUPE_WINDOW_SECONDS` | `600` | stream-mode dedupe window |
+| `PUSH_RETRIES` / `PUSH_RETRY_BACKOFF` | `3` / `2` | push retry policy (stream mode) |
+| `OVERLAP_SECONDS` | `300` | rest-mode re-check window behind the watermark |
+| `INITIAL_BACKLOG` | `false` | rest mode: also push existing calls on first start |
+| `STATE_FILE` | `/data/state.json` | dedupe state file (put it on a volume) |
+| `PUSH_TARGET` | `ntfy` | default subscriber target: `ntfy`, `gotify`, `pushover`, `telegram`, `webhook` |
+| `PUSH_PRIORITY` | `3` | default priority 1–5 |
 | `NTFY_URL` / `NTFY_TOPIC` / `NTFY_TOKEN` | `https://ntfy.sh` | ntfy target |
 | `GOTIFY_URL` / `GOTIFY_TOKEN` | — | Gotify target |
 | `PUSHOVER_TOKEN` / `PUSHOVER_USER` | — | Pushover target |
 | `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` | — | Telegram target |
-| `WEBHOOK_URL` (+ optional `WEBHOOK_HEADER_NAME`/`VALUE`) | — | Generic JSON webhook target |
-| `LOG_LEVEL` | `INFO` | Log verbosity |
-
-At least one of `WATCH_CALLSIGNS`, `WATCH_RUBRICS`, `WATCH_ALL=true` is required.
-Callsign and rubric matching is case-insensitive.
+| `WEBHOOK_URL` (+ `WEBHOOK_HEADER_NAME`/`VALUE`) | — | generic JSON webhook target |
+| `LOG_LEVEL` | `INFO` | log verbosity |
 
 ### Webhook payload
 
-`PUSH_TARGET=webhook` POSTs JSON to `WEBHOOK_URL`:
+`PUSH_TARGET=webhook` POSTs JSON to `WEBHOOK_URL`. REST mode calls:
 
 ```json
 {
@@ -89,19 +153,14 @@ Callsign and rubric matching is case-insensitive.
   "footer": "from dl0xyz · 2024-05-01 12:00 UTC",
   "priority": 3,
   "tags": [],
-  "extra": {
-    "kind": "call",
-    "from": "dl0xyz",
-    "timestamp": "2024-05-01T12:00:00+00:00",
-    "emergency": false,
-    "recipients": ["dl1abc"],
-    "matched": ["dl1abc"],
-    "transmitter_groups": ["dl-all"]
-  }
+  "extra": {"kind": "call", "from": "dl0xyz", "timestamp": "...", "emergency": false,
+            "recipients": ["dl1abc"], "matched": ["dl1abc"], "transmitter_groups": ["dl-all"]}
 }
 ```
 
-Rubric news uses `"kind": "news"` with `rubric` and `number` in `extra`.
+Transmitter mode messages use `"kind": "pocsag"` with `ric`, `function`,
+`speed`, `numeric`, `seq`, `received_at` and `subscriber` in `extra`, and a
+title like `DAPNET → RIC 1004 (func 3)`. Rubric news uses `"kind": "news"`.
 
 ## Running without Docker
 
@@ -115,33 +174,40 @@ STATE_FILE=./state.json python3 -m dapnet_pusher
 ## Development
 
 ```bash
-python3 -m unittest discover -v   # 61 tests, incl. end-to-end against fake servers
+python3 -m unittest discover -v   # 94 tests
 docker build -t dapnet-pusher .
 ```
 
-The test suite covers config parsing, timestamp formats (ISO-8601 and the core's
-legacy `Jul 30, 2015 10:57:45 AM` format), call/news normalization, filtering,
-dedupe and watermark logic, state persistence, all five push targets, and a full
-end-to-end run against a fake DAPNET core and a fake push receiver on loopback.
+The suite covers config parsing/validation for both modes, timestamp formats,
+call/news normalization, the transmitter handshake and ack sequence (including
+the `FF`→`00` wrap) against a scripted fake master, subscriber RIC/function
+routing, dedupe windows, push retries, state persistence, all five push
+targets, and end-to-end runs against fake REST core, fake TCP master and fake
+push receivers on loopback.
 
 ## Security notes
 
-- The public DAPNET core only offers plain HTTP on port 8080, so your DAPNET
-  password travels base64-encoded (i.e. effectively cleartext) to the core —
-  the same as the official web frontend and tools do. Only run this bridge on
-  networks you trust, or put it behind a VPN/tunnel to the core.
-- Keep `.env` out of git (it is in `.gitignore`) and do not commit real
-  credentials. The bridge never logs your password.
-- The bridge makes outbound HTTPS/HTTP calls only; it opens no listening ports.
+- **rest mode**: the public core only offers plain HTTP on port 8080, so your
+  DAPNET password travels base64-encoded (effectively cleartext) — same as the
+  official web frontend. Use trusted networks or a VPN.
+- **transmitter mode**: the AuthKey goes over plain TCP to the core node, same
+  as real transmitters (UniPager etc.) do. Use trusted networks/Hamnet/VPN.
+- Keep `.env` and `SUBSCRIBERS_FILE` out of git (`.env` is in `.gitignore`);
+  the bridge never logs passwords or AuthKeys.
+- The bridge makes outbound connections only; it opens no listening ports.
+- Only subscribe RICs you own or are authorized to receive — see the
+  recommendation above.
 
 ## Notes and limitations
 
-- One-way bridge: DAPNET → push. Sending pages *into* DAPNET is not implemented
-  (the core's `POST /calls` would allow it — open an issue if you want that).
-- One push target per container. Want several (e.g. ntfy + Telegram)? Run a
-  second container with a different `.env` and `STATE_FILE`.
-- `GET /calls` returns all recent calls network-wide (up to ~24 h of history);
-  filtering happens locally. On very busy days the first poll response can be
-  large — raise `DAPNET_POLL_INTERVAL` if that concerns you.
-- This project is not affiliated with the DAPNET project. DAPNET is a
-  Decentralized Amateur Paging Network operated by radio amateurs.
+- One-way bridge: DAPNET → push. Nothing is ever transmitted over the air;
+  sending pages *into* DAPNET is not implemented.
+- REST mode filters by callsign/rubric, not RIC (the API hides RICs from
+  normal users). Use transmitter mode for RIC-level filtering.
+- One `SUBSCRIBERS` set per container; run a second container for a different
+  zone/node.
+- `GET /calls` in rest mode returns all recent calls network-wide (up to ~24 h
+  of history); filtering is local, so the first response can be large on busy
+  days — raise `DAPNET_POLL_INTERVAL` if that concerns you.
+- Not affiliated with the DAPNET project; DAPNET is a Decentralized Amateur
+  Paging Network operated by radio amateurs.

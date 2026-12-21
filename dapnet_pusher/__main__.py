@@ -28,8 +28,9 @@ def main() -> int:
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
     log.info(
-        "dapnet-pusher starting: user=%s target=%s state=%s",
-        config.dapnet_username,
+        "dapnet-pusher starting: mode=%s user=%s target=%s state=%s",
+        config.dapnet_mode,
+        config.dapnet_username or config.transmitter_callsign,
         config.push_target,
         config.state_file,
     )

@@ -3,8 +3,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import socket
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -193,6 +195,114 @@ class IntegrationTest(unittest.TestCase):
         self.assertEqual(payload["priority"], 5)
         self.assertTrue(payload["title"].startswith("\U0001f6a8"))
         self.assertTrue(payload["extra"]["emergency"])
+
+
+class TransmitterIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        self.push = start_server(PushHandler)
+        self.push.received = []
+        self.push.response_status = 200
+        self.dir = tempfile.mkdtemp(prefix="dapnet-pusher-tx-it-")
+        self.state_path = os.path.join(self.dir, "state.json")
+        self.master_errors: list[Exception] = []
+        self.master = socket.socket()
+        self.master.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.master.bind(("127.0.0.1", 0))
+        self.master.listen(1)
+        self.master_port = self.master.getsockname()[1]
+        self.master_thread = threading.Thread(target=self._run_master, daemon=True)
+        self.master_thread.start()
+
+    def tearDown(self):
+        self.push.shutdown()
+        self.push.server_close()
+        self.master.close()
+
+    def _run_master(self):
+        try:
+            conn, _ = self.master.accept()
+            with conn:
+                handle = conn.makefile("rwb")
+
+                def read_line():
+                    line = handle.readline()
+                    if not line:
+                        raise AssertionError("unexpected EOF from client")
+                    return line.decode("ascii").rstrip("\r\n")
+
+                def send_line(line):
+                    handle.write(line.encode("ascii") + b"\n")
+                    handle.flush()
+
+                auth = read_line()
+                assert auth == "[dapnet-pusher v1.1.0 dl1abc KEY123]", auth
+                for index in range(2):
+                    stamp = f"{0x6100 + index:04X}"
+                    send_line(f"2:{stamp}")
+                    assert read_line() == f"2:{stamp}:0000"
+                    assert read_line() == "+"
+                send_line("4:0189")
+                assert read_line() == "+"
+                send_line("#00 6:1:3EC:3:hello alice")
+                assert read_line() == "#01 +"
+                send_line("#01 6:1:11A8:3:hello bob")
+                assert read_line() == "#02 +"
+                send_line("#02 6:1:3EC:3:hello alice")
+                assert read_line() == "#03 +"
+                time.sleep(1.0)
+        except Exception as exc:
+            self.master_errors.append(exc)
+        finally:
+            self.master.close()
+
+    def test_transmitter_mode_end_to_end(self):
+        subscribers = [
+            {"name": "alice", "rics": [1004],
+             "push": {"target": "webhook",
+                      "webhook_url": f"http://127.0.0.1:{self.push.server_address[1]}/alice"}},
+            {"name": "bob",
+             "push": {"target": "webhook",
+                      "webhook_url": f"http://127.0.0.1:{self.push.server_address[1]}/bob"}},
+        ]
+        env = {
+            "DAPNET_MODE": "transmitter",
+            "TRANSMITTER_HOST": "127.0.0.1",
+            "TRANSMITTER_PORT": str(self.master_port),
+            "TRANSMITTER_CALLSIGN": "dl1abc",
+            "TRANSMITTER_AUTHKEY": "KEY123",
+            "STATE_FILE": self.state_path,
+            "SUBSCRIBERS": json.dumps(subscribers),
+            "PUSH_RETRIES": "1",
+            "PUSH_RETRY_BACKOFF": "0.01",
+            "RECONNECT_MIN_SECONDS": "0.1",
+            "RECONNECT_MAX_SECONDS": "0.2",
+        }
+        bridge = Bridge(make_config(**env))
+        thread = threading.Thread(target=bridge.run, daemon=True)
+        thread.start()
+
+        deadline = time.time() + 10
+        while len(self.push.received) < 3 and time.time() < deadline:
+            time.sleep(0.05)
+        bridge.stop()
+        thread.join(timeout=5)
+
+        by_path = {}
+        for item in self.push.received:
+            by_path.setdefault(item["path"], []).append(json.loads(item["body"].decode("utf-8")))
+        self.assertEqual(len(by_path.get("/alice", [])), 1)
+        self.assertEqual(len(by_path.get("/bob", [])), 2)
+
+        alice = by_path["/alice"][0]
+        self.assertEqual(alice["title"], "DAPNET \u2192 RIC 1004 (func 3)")
+        self.assertEqual(alice["message"], "hello alice")
+        self.assertEqual(alice["extra"]["kind"], "pocsag")
+        self.assertEqual(alice["extra"]["ric"], 1004)
+        self.assertEqual(alice["extra"]["subscriber"], "alice")
+
+        bob_texts = sorted(payload["message"] for payload in by_path["/bob"])
+        self.assertEqual(bob_texts, ["hello alice", "hello bob"])
+        self.assertEqual(self.master_errors, [])
 
 
 if __name__ == "__main__":

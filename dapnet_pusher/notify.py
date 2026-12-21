@@ -5,6 +5,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from typing import Mapping
 
 from .config import Config
 
@@ -160,23 +161,50 @@ class WebhookTarget:
         _post_json(self._opener, self._url, payload, self._headers, self._timeout)
 
 
-def create_notifier(config: Config, opener=None):
-    timeout = config.request_timeout
-    target = config.push_target
+def notifier_from_mapping(params: Mapping[str, object], opener=None, timeout: float = 15.0):
+    def get(key: str, default: str = "") -> str:
+        value = params.get(key, default)
+        if value is None:
+            return default
+        return str(value).strip()
+
+    target = get("target", "ntfy").lower()
     if target == "ntfy":
-        return NtfyTarget(config.ntfy_url, config.ntfy_topic, config.ntfy_token, timeout, opener)
+        return NtfyTarget(
+            get("ntfy_url", "https://ntfy.sh").rstrip("/"),
+            get("ntfy_topic"),
+            get("ntfy_token"),
+            timeout,
+            opener,
+        )
     if target == "gotify":
-        return GotifyTarget(config.gotify_url, config.gotify_token, timeout, opener)
+        return GotifyTarget(get("gotify_url").rstrip("/"), get("gotify_token"), timeout, opener)
     if target == "pushover":
-        return PushoverTarget(config.pushover_url, config.pushover_token, config.pushover_user, timeout, opener)
+        return PushoverTarget(
+            get("pushover_url", "https://api.pushover.net/1/messages.json"),
+            get("pushover_token"),
+            get("pushover_user"),
+            timeout,
+            opener,
+        )
     if target == "telegram":
-        return TelegramTarget(config.telegram_url, config.telegram_token, config.telegram_chat_id, timeout, opener)
+        return TelegramTarget(
+            get("telegram_url", "https://api.telegram.org").rstrip("/"),
+            get("telegram_token"),
+            get("telegram_chat_id"),
+            timeout,
+            opener,
+        )
     if target == "webhook":
         return WebhookTarget(
-            config.webhook_url,
-            config.webhook_header_name,
-            config.webhook_header_value,
+            get("webhook_url"),
+            get("webhook_header_name"),
+            get("webhook_header_value"),
             timeout,
             opener,
         )
     raise ValueError(f"unknown push target: {target!r}")
+
+
+def create_notifier(config: Config, opener=None):
+    return notifier_from_mapping(config.push_params(), opener=opener, timeout=config.request_timeout)

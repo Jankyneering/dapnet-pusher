@@ -55,6 +55,12 @@ class StateStore:
     def is_seen(self, fingerprint: str) -> bool:
         return fingerprint in self._seen
 
+    def seen_recently(self, fingerprint: str, now: datetime, window_seconds: float) -> bool:
+        timestamp = self._seen.get(fingerprint)
+        if timestamp is None:
+            return False
+        return (now.timestamp() - timestamp) < window_seconds
+
     def mark_seen(self, fingerprint: str, now: datetime) -> None:
         self._seen[fingerprint] = now.timestamp()
 
