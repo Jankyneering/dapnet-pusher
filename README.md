@@ -158,6 +158,23 @@ the next poll. Emergency calls get max priority and a 🚨 marker.
 
 ## Quick start
 
+**Option A — prebuilt image from GHCR (no build, recommended for servers/NAS):**
+
+```bash
+# docker-compose.ghcr.yml pulls ghcr.io/jankyneering/dapnet-pusher:latest
+docker compose -f docker-compose.ghcr.yml up -d
+docker compose -f docker-compose.ghcr.yml logs -f
+```
+
+Edit the `environment:` block in `docker-compose.ghcr.yml` first (mode,
+credentials, push target). Images are built and published automatically on
+every push to `main` by `.github/workflows/docker-publish.yml` (multi-arch
+amd64/arm64). If the package is private, `docker login ghcr.io` with a GitHub
+PAT (`read:packages`) first, or make the package public in its GitHub package
+settings. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the TrueNAS guide.
+
+**Option B — build from source:**
+
 ```bash
 git clone https://github.com/Jankyneering/dapnet-pusher.git
 cd dapnet-pusher

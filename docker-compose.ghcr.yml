@@ -1,0 +1,84 @@
+# docker-compose.ghcr.yml — run dapnet-pusher from the prebuilt GHCR image.
+# No local build required. Images are published on every push to main by
+# .github/workflows/docker-publish.yml (tags: latest, main, <sha>, and
+# version tags like 1.3.0 when you push a git tag v1.3.0).
+#
+# Image: https://github.com/Jankyneering/dapnet-pusher/pkgs/container/dapnet-pusher
+#
+# Usage (Docker):
+#   docker compose -f docker-compose.ghcr.yml up -d
+#   docker compose -f docker-compose.ghcr.yml logs -f
+# Update:  docker compose -f docker-compose.ghcr.yml pull && \
+#          docker compose -f docker-compose.ghcr.yml up -d
+#
+# TrueNAS SCALE: Apps -> custom app / "Deploy via YAML", paste this file,
+# then adjust the volume host path and the environment values below
+# (TrueNAS also lets you edit env vars in the app UI afterwards).
+#
+# If the GHCR package is private, authenticate first with a GitHub personal
+# access token that has the read:packages scope:
+#   echo <PAT> | docker login ghcr.io -u <your-github-username> --password-stdin
+# (or make the package public in its GitHub package settings).
+
+services:
+  dapnet-pusher:
+    image: ghcr.io/jankyneering/dapnet-pusher:latest
+    pull_policy: always
+    container_name: dapnet-pusher
+    restart: unless-stopped
+    environment:
+      # --- choose ONE input mode (details: docs/DEPLOYMENT.md) ---
+      DAPNET_MODE: "transmitter"                 # or "rest"
+
+      # transmitter mode (RIC-level, zone feed; needs a transmitter account):
+      TRANSMITTER_HOST: "dapnet.example.org"     # your zone's core node
+      TRANSMITTER_PORT: "43434"
+      TRANSMITTER_CALLSIGN: "your-transmitter-callsign"
+      TRANSMITTER_AUTHKEY: "your-auth-key"
+      WATCH_RICS: "1004,4520"                    # RIC allowlist; empty = all RICs
+
+      # rest mode instead (callsign-level; needs your normal DAPNET login):
+      # DAPNET_URL: "http://www.hampager.de:8080"
+      # DAPNET_USERNAME: "your-callsign"
+      # DAPNET_PASSWORD: "your-dapnet-password"
+      # WATCH_CALLSIGNS: "your-callsign"
+      # DAPNET_POLL_INTERVAL: "60"
+
+      # --- push target for the default subscriber ---
+      PUSH_TARGET: "ntfy"                        # ntfy|gotify|pushover|telegram|webhook
+      NTFY_URL: "https://ntfy.sh"
+      NTFY_TOPIC: "my-long-random-topic"
+      # NTFY_TOKEN: "tk_..."
+      # GOTIFY_URL: "https://gotify.example.com"
+      # GOTIFY_TOKEN: "..."
+      # PUSHOVER_TOKEN: "..."
+      # PUSHOVER_USER: "..."
+      # TELEGRAM_TOKEN: "..."
+      # TELEGRAM_CHAT_ID: "..."
+      # WEBHOOK_URL: "http://192.168.1.50:8080/page"
+
+      # --- optional: multiple subscribers (JSON, or mount a file, see below) ---
+      # SUBSCRIBERS: '[{"name":"alice","rics":[1004],"push":{"target":"ntfy","ntfy_topic":"alice-dapnet"}}]'
+      # SUBSCRIBERS_FILE: "/data/subscribers.json"
+
+      # --- optional: management API + web UI (http://<host>:8080/) ---
+      # API_KEY: "change-me-to-a-long-random-secret"   # min 16 chars (24 if remote)
+      # API_HOST: "0.0.0.0"                            # non-loopback needs API_ALLOW_REMOTE
+      # API_PORT: "8080"
+      # API_ALLOW_REMOTE: "false"
+      # API_TLS_CERT: "/data/tls/cert.pem"             # built-in HTTPS (both files required)
+      # API_TLS_KEY: "/data/tls/key.pem"
+
+      STATE_FILE: "/data/state.json"
+      LOG_LEVEL: "INFO"
+    volumes:
+      # TrueNAS: create a dataset (e.g. tank/appdata/dapnet-pusher) and point
+      # the host side at it so state survives container replacement.
+      - /mnt/tank/appdata/dapnet-pusher:/data
+      # Optional: static subscriber list (see docs/SUBSCRIBERS.md)
+      # - /mnt/tank/appdata/dapnet-pusher/subscribers.json:/data/subscribers.json:ro
+      # Optional: TLS certificates for the management API
+      # - /mnt/tank/appdata/dapnet-pusher/tls:/data/tls:ro
+    # Only needed if you enable the management API / web UI:
+    # ports:
+    #   - "8080:8080"

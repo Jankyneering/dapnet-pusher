@@ -211,6 +211,45 @@ the bridge returns to outbound-only operation.
 - Back up `/data` if you care about not re-notifying after a disk loss;
   otherwise it is safe to lose.
 
+## Deploying on TrueNAS with the prebuilt GHCR image
+
+The repo publishes multi-arch images (amd64 + arm64) to GHCR on every push to
+`main`: `ghcr.io/jankyneering/dapnet-pusher:latest` (plus `main`, `<sha>`, and
+version tags like `1.3.0` when you push a git tag `v1.3.0`). The file
+`docker-compose.ghcr.yml` in the repo root is ready to paste.
+
+1. **Package access:** open the package page
+   (github.com/Jankyneering/dapnet-pusher/pkgs/container/dapnet-pusher). If it
+   is private, either make it public in *Package settings → Danger Zone →
+   Change visibility*, or authenticate TrueNAS/the host with a GitHub PAT that
+   has the `read:packages` scope:
+   `echo <PAT> | docker login ghcr.io -u <username> --password-stdin`.
+2. **Create a dataset** for persistent state, e.g. `tank/appdata/dapnet-pusher`
+   (Datasets screen). The bridge stores its dedupe state and any API-enrolled
+   subscribers under `/data`.
+3. **Deploy:** in TrueNAS SCALE go to *Apps → Deploy via YAML* (custom app),
+   paste the contents of `docker-compose.ghcr.yml`, and before deploying:
+   - change the volume host path `/mnt/tank/appdata/dapnet-pusher` to your
+     dataset,
+   - fill in the `environment:` values for your mode (transmitter
+     host/callsign/AuthKey + `WATCH_RICS`, or rest-mode username/password +
+     `WATCH_CALLSIGNS`) and your push target (`NTFY_TOPIC` etc.),
+   - if you want the web UI / management API, uncomment the `ports:` mapping
+     and set `API_KEY` (plus `API_HOST`/`API_ALLOW_REMOTE` per the hardening
+     rules — keep it on the LAN or behind TLS/VPN).
+4. **Logs:** *Apps → your app → Workspace/Logs*, or on the host:
+   `docker compose -f docker-compose.ghcr.yml logs -f` (or `docker logs -f
+   dapnet-pusher`).
+5. **Updates:** images are rebuilt on every push to `main`. To update, pull and
+   recreate: `docker compose -f docker-compose.ghcr.yml pull && docker compose
+   -f docker-compose.ghcr.yml up -d` (or use the app's update/redeploy action
+   in the TrueNAS UI). Pin a version tag (e.g. `:1.3.0`) in the compose file if
+   you prefer controlled upgrades over `:latest`.
+
+The bridge needs **outbound** internet access only (TCP 43434 to the core node
+in transmitter mode, TCP 8080/443 for rest mode and push targets). No inbound
+ports unless you enable the management API.
+
 ## Running without Docker
 
 Python 3.11+ suffices; there are no third-party dependencies:
