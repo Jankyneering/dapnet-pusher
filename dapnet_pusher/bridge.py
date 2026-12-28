@@ -550,6 +550,8 @@ class Bridge:
                 continue
             fp = fingerprint("pocsag", subscriber.name, message.ric, message.function, message.text)
             if self.store.seen_recently(fp, now, cfg.dedupe_window_seconds):
+                log.debug("dedupe: suppressing duplicate for %s (ric=%d func=%d fp=%s)",
+                          subscriber.name, message.ric, message.function, fp[:12])
                 continue
             notification = self._pocsag_notification(message, subscriber)
             if self._push_with_retries(subscriber.notifier, notification):

@@ -142,9 +142,10 @@ services:
       NTFY_LISTEN_HTTP: ":80"
       NTFY_CACHE_FILE: "/var/cache/ntfy/cache.db"
       # Web login portal for the web UI (ntfy default: off). require-login
-      # additionally forces login for every web app action — recommended on WAN:
+      # forces the login wall for every web app action — with deny-all auth
+      # this matches the private-instance model, so it is enabled by default:
       NTFY_ENABLE_LOGIN: "true"
-      # NTFY_REQUIRE_LOGIN: "true"
+      NTFY_REQUIRE_LOGIN: "true"
       # TZ: "Europe/Brussels"   # optional: log timestamps in your timezone
       # Auth is provisioned automatically from these (see entrypoint above).
       # Change both before deploying; to rotate, edit + recreate.

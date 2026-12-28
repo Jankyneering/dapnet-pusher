@@ -191,11 +191,16 @@ precedence when `NTFY_USERNAME` is set.
 - The stack includes the docs' **healthcheck** (`/v1/health`) and **`init: true`**.
   Verified live: `/v1/health` is auth-exempt, so the check passes even with
   `deny-all`, and the container reports `healthy`.
-- **`NTFY_ENABLE_LOGIN: "true"` is set** — ntfy's default is *off*, which is why
-  a vanilla ntfy web UI shows no login portal. With it on, the web app offers
-  login with your `admin` user. Uncomment **`NTFY_REQUIRE_LOGIN`** to force
-  login for every web app action (recommended once exposed on WAN). API basic
-  auth (phone app, bridge) works regardless of these flags.
+- **Login portal:** `NTFY_ENABLE_LOGIN: "true"` *and* `NTFY_REQUIRE_LOGIN: "true"`
+  are set. They do different things: `enable-login` (ntfy default: *off*) allows
+  the web app to offer login at all — without it there is no login portal, which
+  is why vanilla ntfy has none. `require-login` forces the login wall for every
+  web app action, so visitors see the sign-in screen immediately instead of a
+  browsable UI. Both are enabled here because the stack is a private instance
+  (`deny-all`). API basic auth (phone app, bridge) works regardless of these
+  flags — they only affect the browser web app. If your running container shows
+  no login wall, check the flags actually reached it:
+  `docker inspect ntfy --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E 'ENABLE_LOGIN|REQUIRE_LOGIN'`
 - `upstream-base-url` (e.g. `https://ntfy.sh`) is an optional relay that forwards
   your messages through ntfy.sh for Firebase/APNS instant phone push — handy if
   you *don't* want to expose your server, but note message content then leaves
