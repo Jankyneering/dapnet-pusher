@@ -86,6 +86,19 @@ DAPNET_POLL_INTERVAL=60
 Install the ntfy app on your phone and subscribe to `my-long-random-topic-name`.
 On ntfy.sh a topic is effectively a password — pick something long and random.
 
+> **Known limitation (verified 2026-12-21):** against the current public core
+> (`www.hampager.de`, API v2), `GET /calls`, `/news` and `/rubrics` return
+> `403 {"code":4030,"name":"Forbidden","message":"No permission for this
+> request"}` for normal user accounts — even with a valid password (invalid
+> credentials return `4010` instead, which is how you can tell your login is
+> accepted). Rest mode (built against the legacy v1 API) therefore only works
+> against cores that permit user-level reads. Note the v2 call model does
+> include RICs (`recipients.pocsag[].ric`, see
+> [API docs](https://dapnet-core.github.io/api-docs/)), so if you obtain read
+> access, rest mode can be upgraded to v2 with RIC filtering. Without read
+> access, use **transmitter mode** (Walkthrough B) with an admin-issued
+> receiver/transmitter account.
+
 ### Walkthrough B — transmitter mode (RIC-level, multi-subscriber)
 
 ```ini

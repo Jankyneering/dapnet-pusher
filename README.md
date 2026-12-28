@@ -147,14 +147,23 @@ watch the logs for `429` rate-limit warnings and disable it when done
 ## REST mode — callsign/rubric filtering without a transmitter account
 
 `DAPNET_MODE=rest` polls `GET {DAPNET_URL}/calls` (and `/news`) with HTTP basic
-auth using your normal DAPNET username/password. Any authenticated user may
-read the recent call list; the bridge filters client-side by `WATCH_CALLSIGNS`
-/ `WATCH_RUBRICS` / `WATCH_ALL`. Note this API works at **callsign level** —
-RICs are not exposed to normal users — so RIC-exact filtering needs
-transmitter mode. The core retains calls ~24 h, so a 30–120 s poll interval is
-safe. Dedupe uses a persisted watermark + fingerprints; the first-start
-backlog is skipped unless `INITIAL_BACKLOG=true`; failed pushes are retried on
-the next poll. Emergency calls get max priority and a 🚨 marker.
+auth using your normal DAPNET username/password, then filters client-side by
+`WATCH_CALLSIGNS` / `WATCH_RUBRICS` / `WATCH_ALL`. The core retains calls ~24 h,
+so a 30–120 s poll interval is safe. Dedupe uses a persisted watermark +
+fingerprints; the first-start backlog is skipped unless `INITIAL_BACKLOG=true`;
+failed pushes are retried on the next poll. Emergency calls get max priority
+and a 🚨 marker.
+
+> **Known limitation (verified 2026-12-21):** the public core at
+> `www.hampager.de` currently answers `GET /calls`, `/news` and `/rubrics`
+> with `403 {"code":4030,"name":"Forbidden","message":"No permission for this
+> request"}` for **normal user accounts** (valid logins included — invalid
+> credentials get `4010` instead). Rest mode was built against the legacy v1
+> API and only works against cores that permit user-level reads. The current
+> public API is **v2** ([docs](https://dapnet-core.github.io/api-docs/)), whose
+> call model includes `recipients.pocsag[].ric`. If reads are not permitted for
+> your account, use **transmitter mode** with an admin-issued receiver account
+> instead — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 ## Quick start
 
