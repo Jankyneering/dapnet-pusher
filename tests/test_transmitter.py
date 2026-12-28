@@ -177,5 +177,59 @@ class TransmitterProtocolTest(unittest.TestCase):
         self.assertIn("cannot connect", str(ctx.exception))
 
 
+class FakeSock:
+    """Minimal socket stand-in capturing sent bytes (wire-format tests)."""
+
+    def __init__(self, incoming: bytes = b""):
+        self.incoming = bytearray(incoming)
+        self.sent = bytearray()
+
+    def sendall(self, data) -> None:
+        self.sent += data
+
+    def recv(self, n: int) -> bytes:
+        if not self.incoming:
+            raise socket.timeout()
+        chunk = bytes(self.incoming[:n])
+        del self.incoming[:n]
+        return chunk
+
+    def settimeout(self, timeout) -> None:
+        pass
+
+    def setsockopt(self, *args) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+
+class WireFormatTest(unittest.TestCase):
+    """Interop with the reference client (G4KLX DAPNETGateway): lowercased
+    callsign and CRLF line endings on the wire."""
+
+    def test_login_lowercases_callsign_and_uses_crlf(self):
+        sock = FakeSock(b"4:0369C\r\n")
+        client = TransmitterClient("example.org", 43434, "ON4PFD", "KEY123",
+                                   device="testdev", version="9.9", sock=sock)
+        client.connect()
+        self.assertEqual(bytes(sock.sent), b"[testdev v9.9 on4pfd KEY123]\r\n+\r\n")
+
+    def test_read_message_skips_keepalive_and_acks_with_crlf(self):
+        sock = FakeSock(b"+\r\n#00 6:1:3EC:3:hello\r\n")
+        client = TransmitterClient("example.org", 43434, "on4pfd", "KEY123", sock=sock)
+        message = client.read_message()
+        self.assertEqual(message.text, "hello")
+        self.assertEqual(message.ric, 1004)
+        self.assertEqual(bytes(sock.sent), b"#01 +\r\n")
+
+    def test_malformed_call_line_gets_minus_ack(self):
+        sock = FakeSock(b"#00 garbage\r\n#01 6:1:3EC:3:ok\r\n")
+        client = TransmitterClient("example.org", 43434, "on4pfd", "KEY123", sock=sock)
+        message = client.read_message()
+        self.assertEqual(message.text, "ok")
+        self.assertEqual(bytes(sock.sent), b"#01 -\r\n#02 +\r\n")
+
+
 if __name__ == "__main__":
     unittest.main()

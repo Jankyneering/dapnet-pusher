@@ -114,20 +114,24 @@ class TransmitterClient:
         return line.decode("ascii", "replace").rstrip("\r")
 
     def connect(self) -> None:
-        """Run the login handshake; returns once the link is ONLINE."""
+        """Run the login handshake; returns once the link is ONLINE.
+
+        Matches the reference client (G4KLX DAPNETGateway): the callsign is
+        sent lowercased and all lines end with CRLF.
+        """
         sock = self._ensure_sock()
         sock.settimeout(self.handshake_timeout)
-        self._send(f"[{self.device} v{self.version} {self.callsign} {self.authkey}]\n")
+        self._send(f"[{self.device} v{self.version} {self.callsign.lower()} {self.authkey}]\r\n")
         while True:
             line = self._readline()
             if line.startswith("7 "):
                 raise TransmitterError(f"login failed: {line[2:]}")
             if line.startswith("2:"):
-                self._send(f"{line}:0000\n+\n")
+                self._send(f"{line}:0000\r\n+\r\n")
             elif line.startswith("3:"):
-                self._send("+\n")
+                self._send("+\r\n")
             elif line.startswith("4:"):
-                self._send("+\n")
+                self._send("+\r\n")
                 sock.settimeout(None)
                 log.info("handshake complete, link ONLINE (timeslots %s)", line[2:])
                 return
@@ -144,8 +148,20 @@ class TransmitterClient:
             line = self._readline()
             if line.startswith("7 "):
                 raise TransmitterError(f"master error: {line[2:]}")
+            if line.startswith("+"):
+                log.debug("master ack/keepalive: %r", line)
+                continue
+            if line.startswith("-"):
+                log.warning("master reported an error: %r", line)
+                continue
             match = CALL_PATTERN.match(line)
             if not match:
+                if line.startswith("#") and len(line) >= 3:
+                    try:
+                        seq = int(line[1:3], 16)
+                        self._send(f"#{(seq + 1) & 0xFF:02X} -\r\n")
+                    except ValueError:
+                        pass
                 log.warning("ignoring unexpected line from master: %r", line)
                 continue
             seq = int(match.group(1), 16)
@@ -154,7 +170,7 @@ class TransmitterClient:
             ric = int(match.group(4), 16)
             function = int(match.group(5))
             text = match.group(6)
-            self._send(f"#{(seq + 1) & 0xFF:02X} +\n")
+            self._send(f"#{(seq + 1) & 0xFF:02X} +\r\n")
             if mtype == MT_NUMERIC and not include_numeric:
                 log.debug("acknowledged and skipped numeric message seq=%d ric=%d", seq, ric)
                 continue
