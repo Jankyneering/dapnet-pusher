@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import unittest
 import urllib.parse
@@ -61,6 +62,29 @@ class NotifyTest(unittest.TestCase):
         cfg = make_config(PUSH_TARGET="ntfy", NTFY_TOPIC="t", NTFY_TOKEN="")
         request = send_one(cfg, self.notification)
         self.assertNotIn("Authorization", request.headers)
+
+    def test_ntfy_basic_auth(self):
+        cfg = make_config(
+            PUSH_TARGET="ntfy", NTFY_TOPIC="t", NTFY_USERNAME="dapnet", NTFY_PASSWORD="s3cret"
+        )
+        request = send_one(cfg, self.notification)
+        expected = "Basic " + base64.b64encode(b"dapnet:s3cret").decode("ascii")
+        self.assertEqual(request.headers["Authorization"], expected)
+
+    def test_ntfy_basic_auth_takes_precedence_over_token(self):
+        cfg = make_config(
+            PUSH_TARGET="ntfy", NTFY_TOPIC="t", NTFY_TOKEN="tok",
+            NTFY_USERNAME="dapnet", NTFY_PASSWORD="s3cret",
+        )
+        request = send_one(cfg, self.notification)
+        self.assertTrue(request.headers["Authorization"].startswith("Basic "))
+
+    def test_ntfy_basic_auth_from_subscriber_mapping(self):
+        notifier = notifier_from_mapping(
+            {"target": "ntfy", "ntfy_topic": "t", "ntfy_username": "dapnet", "ntfy_password": "pw"}
+        )
+        self.assertEqual(notifier._username, "dapnet")
+        self.assertEqual(notifier._password, "pw")
 
     def test_gotify(self):
         cfg = make_config(

@@ -182,6 +182,11 @@ amd64/arm64). If the package is private, `docker login ghcr.io` with a GitHub
 PAT (`read:packages`) first, or make the package public in its GitHub package
 settings. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the TrueNAS guide.
 
+**The stack includes a self-hosted ntfy** (port `8081`): point your phone app
+at `http://<host>:8081`, log in as user `admin` with `NTFY_ADMIN_PASSWORD`
+from the compose file, and subscribe to topic `dapnet`. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#the-self-hosted-ntfy-service).
+
 **Option B — build from source:**
 
 ```bash
@@ -192,6 +197,10 @@ $EDITOR .env        # pick a mode, fill in credentials and push target
 docker compose up -d --build
 docker compose logs -f
 ```
+
+This variant also starts the self-hosted ntfy (port `8081`, same phone-app
+setup as above); the ntfy-related values are inline in the compose file and
+override `.env`.
 
 - **rest mode**: set `DAPNET_USERNAME`, `DAPNET_PASSWORD`, `WATCH_CALLSIGNS`.
 - **transmitter mode**: set `DAPNET_MODE=transmitter`, `TRANSMITTER_HOST`,

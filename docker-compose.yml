@@ -1,3 +1,14 @@
+# Full stack: dapnet-pusher (built from source) + self-hosted ntfy.
+# Prebuilt-image variant: docker-compose.ghcr.yml
+#
+#   cp .env.example .env && $EDITOR .env     # DAPNET mode + credentials
+#   docker compose up -d --build
+#   docker compose logs -f
+#
+# Phone app / web UI: http://<host>:8081 -> log in as user "admin" with
+# NTFY_ADMIN_PASSWORD (below), then subscribe to topic "dapnet".
+# See docs/DEPLOYMENT.md ("The self-hosted ntfy service") for details.
+
 services:
   dapnet-pusher:
     build: .
@@ -6,8 +17,61 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      # Push via the self-hosted ntfy service below (these override .env).
+      # To use ntfy.sh instead, remove the ntfy service and set:
+      #   NTFY_URL: "https://ntfy.sh"
+      #   NTFY_TOPIC: "my-long-random-topic"
+      NTFY_URL: "http://ntfy:80"
+      NTFY_TOPIC: "dapnet"
+      NTFY_USERNAME: "dapnet"                                 # publisher user (write-only on dapnet*)
+      NTFY_PASSWORD: "change-me-publisher-password"           # = NTFY_PUBLISHER_PASSWORD of ntfy below
+    depends_on:
+      - ntfy
     volumes:
       - dapnet-pusher-data:/data
 
+  ntfy:
+    image: binwiederhier/ntfy:v2.39.0
+    container_name: ntfy
+    restart: unless-stopped
+    # Self-contained auth provisioning (no host files needed): turns the
+    # plaintext passwords below into bcrypt hashes and exports ntfy's
+    # declarative auth config, then starts the server. Users: "admin"
+    # (full access, for your phone/web UI) and "dapnet" (write-only on
+    # topics "dapnet*", used by dapnet-pusher via basic auth).
+    # Anonymous access is denied (auth-default-access: deny-all).
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        hash_password() {
+          printf '%s\n%s\n' "$$1" "$$1" | ntfy user hash 2>/dev/null | tail -n 1
+        }
+        if [ -n "$$NTFY_ADMIN_PASSWORD" ] && [ -z "$$NTFY_AUTH_USERS" ]; then
+          ADMIN_HASH=$$(hash_password "$$NTFY_ADMIN_PASSWORD")
+          PUBLISHER_HASH=$$(hash_password "$${NTFY_PUBLISHER_PASSWORD:-$$NTFY_ADMIN_PASSWORD}")
+          export NTFY_AUTH_FILE="/var/cache/ntfy/user.db"
+          export NTFY_AUTH_DEFAULT_ACCESS="deny-all"
+          export NTFY_AUTH_USERS="admin:$${ADMIN_HASH}:admin,dapnet:$${PUBLISHER_HASH}:user"
+          export NTFY_AUTH_ACCESS="dapnet:dapnet*:wo"
+        fi
+        exec ntfy serve
+    environment:
+      # External URL of this ntfy (used for links in the web UI); adjust:
+      NTFY_BASE_URL: "http://localhost:8081"
+      NTFY_LISTEN_HTTP: ":80"
+      NTFY_CACHE_FILE: "/var/cache/ntfy/cache.db"
+      # Auth is provisioned automatically from these (see entrypoint above).
+      # Change both before deploying; to rotate, edit + recreate.
+      NTFY_ADMIN_PASSWORD: "change-me-admin-password"
+      NTFY_PUBLISHER_PASSWORD: "change-me-publisher-password"   # = NTFY_PASSWORD of dapnet-pusher
+      # NTFY_CACHE_DURATION: "72h"                                # optional message retention
+    volumes:
+      - ntfy-cache:/var/cache/ntfy
+    ports:
+      - "8081:80"     # ntfy web UI + API (phone app); pick a free port on TrueNAS
+
 volumes:
   dapnet-pusher-data:
+  ntfy-cache:

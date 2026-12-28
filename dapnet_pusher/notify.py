@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import urllib.error
 import urllib.parse
@@ -55,16 +56,21 @@ def _post_json(opener, url: str, payload: dict, headers: dict, timeout: float) -
 
 
 class NtfyTarget:
-    def __init__(self, base_url: str, topic: str, token: str = "", timeout: float = 15.0, opener=None):
+    def __init__(self, base_url: str, topic: str, token: str = "", username: str = "", password: str = "", timeout: float = 15.0, opener=None):
         self._url = f"{base_url.rstrip('/')}"
         self._topic = topic
         self._token = token
+        self._username = username
+        self._password = password
         self._timeout = timeout
         self._opener = opener or urllib.request.build_opener()
 
     def send(self, notification: Notification) -> None:
         headers = {}
-        if self._token:
+        if self._username:
+            credentials = f"{self._username}:{self._password}".encode("utf-8")
+            headers["Authorization"] = "Basic " + base64.b64encode(credentials).decode("ascii")
+        elif self._token:
             headers["Authorization"] = f"Bearer {self._token}"
         payload = {
             "topic": self._topic,
@@ -174,6 +180,8 @@ def notifier_from_mapping(params: Mapping[str, object], opener=None, timeout: fl
             get("ntfy_url", "https://ntfy.sh").rstrip("/"),
             get("ntfy_topic"),
             get("ntfy_token"),
+            get("ntfy_username"),
+            get("ntfy_password"),
             timeout,
             opener,
         )

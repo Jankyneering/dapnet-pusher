@@ -149,6 +149,44 @@ Notes:
     dapnet-pusher-data:
   ```
 
+## The self-hosted ntfy service
+
+Both compose files deploy a complete stack: **dapnet-pusher + ntfy**
+(`binwiederhier/ntfy:v2.39.0`, web UI + API on host port **8081**). The bridge
+publishes to ntfy over the internal Docker network (`http://ntfy:80`); your
+phone app and the web UI reach it at `http://<host>:8081`.
+
+**Auth is provisioned automatically** by a small inline entrypoint: at
+container start it bcrypt-hashes the plaintext passwords from the environment
+and exports ntfy's declarative auth config. No host files or manual commands
+are needed (TrueNAS paste-YAML friendly). The resulting access model:
+
+| User | Role | Access | Used by |
+| --- | --- | --- | --- |
+| `admin` | admin | read/write on all topics | you — phone app + web UI login |
+| `dapnet` | user | **write-only** on topics matching `dapnet*` | dapnet-pusher (basic auth: `NTFY_USERNAME`/`NTFY_PASSWORD`) |
+| anonymous | — | denied (`auth-default-access: deny-all`) | — |
+
+**Before deploying, change in the compose file:** `NTFY_ADMIN_PASSWORD`,
+`NTFY_PUBLISHER_PASSWORD` (must equal dapnet-pusher's `NTFY_PASSWORD`),
+`NTFY_BASE_URL` (your external ntfy URL, e.g. `http://192.168.1.10:8081` or a
+reverse-proxy hostname), and the port mapping if 8081 is taken. To rotate
+credentials later, edit and `docker compose up -d` — declarative users are
+updated on every start. Message cache and the auth DB persist in the ntfy
+volume (`ntfy-cache`, or `<dataset>/ntfy` in the GHCR/TrueNAS variant).
+
+**Phone app setup:** add server `http://<host>:8081`, log in with user
+`admin` + `NTFY_ADMIN_PASSWORD`, subscribe to topic `dapnet`. The web UI at
+the same URL uses the same login. For access beyond your trusted LAN, put
+HTTPS in front (e.g. your nginx reverse proxy) — plain HTTP sends credentials
+in cleartext; the bridge→ntfy hop stays inside the Docker network.
+
+**Prefer ntfy.sh or another external server?** Delete the `ntfy` service (and
+`depends_on`) from the compose file and set `NTFY_URL: "https://ntfy.sh"`,
+your topic, and optionally `NTFY_TOKEN` (bearer) on dapnet-pusher. Bearer
+token and basic auth are both supported by the bridge; basic auth takes
+precedence when `NTFY_USERNAME` is set.
+
 ## Management API (optional, transmitter mode)
 
 Set `API_KEY` to let subscribers enroll themselves and manage their own RIC
@@ -247,6 +285,10 @@ version tags like `1.3.0` when you push a git tag `v1.3.0`). The file
    - fill in the `environment:` values for your mode (transmitter
      host/callsign/AuthKey + `WATCH_RICS`, or rest-mode username/password +
      `WATCH_CALLSIGNS`) and your push target (`NTFY_TOPIC` etc.),
+   - change the ntfy passwords (`NTFY_ADMIN_PASSWORD`,
+     `NTFY_PUBLISHER_PASSWORD` = dapnet-pusher's `NTFY_PASSWORD`) and
+     `NTFY_BASE_URL`; the stack also publishes ntfy on port **8081** with its
+     cache in `<dataset>/ntfy` — pick a free port,
    - if you want the web UI / management API, uncomment the `ports:` mapping
      and set `API_KEY` (plus `API_HOST`/`API_ALLOW_REMOTE` per the hardening
      rules — keep it on the LAN or behind TLS/VPN).

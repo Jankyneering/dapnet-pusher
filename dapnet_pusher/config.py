@@ -22,6 +22,8 @@ _PUSH_KEYS = (
     "ntfy_url",
     "ntfy_topic",
     "ntfy_token",
+    "ntfy_username",
+    "ntfy_password",
     "gotify_url",
     "gotify_token",
     "pushover_url",
@@ -178,6 +180,8 @@ class Config:
     ntfy_url: str = "https://ntfy.sh"
     ntfy_topic: str = ""
     ntfy_token: str = ""
+    ntfy_username: str = ""
+    ntfy_password: str = ""
     gotify_url: str = ""
     gotify_token: str = ""
     pushover_url: str = "https://api.pushover.net/1/messages.json"
@@ -234,6 +238,8 @@ class Config:
             ntfy_url=env.get("NTFY_URL", cls.ntfy_url).rstrip("/"),
             ntfy_topic=env.get("NTFY_TOPIC", "").strip(),
             ntfy_token=env.get("NTFY_TOKEN", "").strip(),
+            ntfy_username=env.get("NTFY_USERNAME", "").strip(),
+            ntfy_password=env.get("NTFY_PASSWORD", ""),
             gotify_url=env.get("GOTIFY_URL", "").rstrip("/"),
             gotify_token=env.get("GOTIFY_TOKEN", "").strip(),
             pushover_url=env.get("PUSHOVER_URL", cls.pushover_url),
@@ -279,6 +285,8 @@ class Config:
             "ntfy_url": self.ntfy_url,
             "ntfy_topic": self.ntfy_topic,
             "ntfy_token": self.ntfy_token,
+            "ntfy_username": self.ntfy_username,
+            "ntfy_password": self.ntfy_password,
             "gotify_url": self.gotify_url,
             "gotify_token": self.gotify_token,
             "pushover_url": self.pushover_url,

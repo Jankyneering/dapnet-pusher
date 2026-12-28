@@ -60,6 +60,14 @@ class ConfigTest(unittest.TestCase):
         cfg = make_config(PUSH_TARGET="ntfy", NTFY_TOPIC="my-topic")
         self.assertEqual(cfg.ntfy_topic, "my-topic")
 
+    def test_ntfy_basic_auth_env_mapping(self):
+        cfg = make_config(
+            PUSH_TARGET="ntfy", NTFY_TOPIC="t", NTFY_USERNAME="dapnet", NTFY_PASSWORD="s3cret"
+        )
+        params = cfg.push_params()
+        self.assertEqual(params["ntfy_username"], "dapnet")
+        self.assertEqual(params["ntfy_password"], "s3cret")
+
     def test_priority_range(self):
         with self.assertRaises(ValueError):
             make_config(PUSH_PRIORITY="0")
