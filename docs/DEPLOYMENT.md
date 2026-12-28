@@ -187,6 +187,25 @@ your topic, and optionally `NTFY_TOKEN` (bearer) on dapnet-pusher. Bearer
 token and basic auth are both supported by the bridge; basic auth takes
 precedence when `NTFY_USERNAME` is set.
 
+**Notes on the official ntfy docs examples** (docs.ntfy.sh/config):
+- The stack includes the docs' **healthcheck** (`/v1/health`) and **`init: true`**.
+  Verified live: `/v1/health` is auth-exempt, so the check passes even with
+  `deny-all`, and the container reports `healthy`.
+- **`NTFY_ENABLE_LOGIN: "true"` is set** — ntfy's default is *off*, which is why
+  a vanilla ntfy web UI shows no login portal. With it on, the web app offers
+  login with your `admin` user. Uncomment **`NTFY_REQUIRE_LOGIN`** to force
+  login for every web app action (recommended once exposed on WAN). API basic
+  auth (phone app, bridge) works regardless of these flags.
+- `upstream-base-url` (e.g. `https://ntfy.sh`) is an optional relay that forwards
+  your messages through ntfy.sh for Firebase/APNS instant phone push — handy if
+  you *don't* want to expose your server, but note message content then leaves
+  your infrastructure. Not configured here.
+- `NTFY_WEB_PUSH_*` keys are for browser WebPush only (optional; the phone app
+  doesn't need them). `/var/lib/ntfy` vs `/var/cache/ntfy` in the docs is just a
+  path convention — this stack uses `/var/cache/ntfy` consistently for cache,
+  auth DB and volume. `user: UID:GID` (running ntfy as non-root) is optional and
+  would require matching volume ownership.
+
 ## Management API (optional, transmitter mode)
 
 Set `API_KEY` to let subscribers enroll themselves and manage their own RIC

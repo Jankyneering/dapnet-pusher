@@ -35,6 +35,13 @@ services:
     image: binwiederhier/ntfy:v2.39.0
     container_name: ntfy
     restart: unless-stopped
+    init: true   # reaps zombie processes; recommended together with a healthcheck
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --tries=1 http://localhost:80/v1/health -O - | grep -Eo '\"healthy\"\\s*:\\s*true' || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
     # Self-contained auth provisioning (no host files needed): turns the
     # plaintext passwords below into bcrypt hashes and exports ntfy's
     # declarative auth config, then starts the server. Users: "admin"
@@ -62,6 +69,11 @@ services:
       NTFY_BASE_URL: "http://localhost:8081"
       NTFY_LISTEN_HTTP: ":80"
       NTFY_CACHE_FILE: "/var/cache/ntfy/cache.db"
+      # Web login portal for the web UI (ntfy default: off). require-login
+      # additionally forces login for every web app action — recommended on WAN:
+      NTFY_ENABLE_LOGIN: "true"
+      # NTFY_REQUIRE_LOGIN: "true"
+      # TZ: "Europe/Brussels"   # optional: log timestamps in your timezone
       # Auth is provisioned automatically from these (see entrypoint above).
       # Change both before deploying; to rotate, edit + recreate.
       NTFY_ADMIN_PASSWORD: "change-me-admin-password"
