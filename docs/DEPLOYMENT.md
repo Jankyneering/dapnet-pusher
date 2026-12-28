@@ -187,6 +187,38 @@ your topic, and optionally `NTFY_TOKEN` (bearer) on dapnet-pusher. Bearer
 token and basic auth are both supported by the bridge; basic auth takes
 precedence when `NTFY_USERNAME` is set.
 
+**Managing ntfy users** (all verified live against ntfy v2.39.0):
+- **Rename the admin / make it non-guessable:** set `NTFY_ADMIN_USER: "yourname"`
+  (new optional env var, default `admin`) plus a fresh `NTFY_ADMIN_PASSWORD`, then
+  recreate the container. ntfy's provisioning sync deletes the *previously
+  provisioned* `admin` automatically — verified: old login returns 401, new one
+  works. Do **not** just run `ntfy user del admin` without changing the config:
+  the entrypoint re-provisions it on the next start.
+- **Rename the publisher:** `NTFY_PUBLISHER_USER` (default `dapnet`) — must match
+  dapnet-pusher's `NTFY_USERNAME`. The ACL topic pattern is `dapnet*`; keep
+  `NTFY_TOPIC` within that pattern or edit the `NTFY_AUTH_ACCESS` line.
+- **Add regular users (CLI):** these are *not* provisioned, so they survive
+  restarts and are never touched by the config sync:
+  ```bash
+  printf 'password\npassword\n' | docker exec -i -e NTFY_AUTH_FILE=/var/cache/ntfy/user.db \
+    ntfy ntfy user add someuser          # add (role: user)
+  docker exec -e NTFY_AUTH_FILE=/var/cache/ntfy/user.db ntfy \
+    ntfy user add --role=admin otheradmin # add an admin (interactive: use -it)
+  docker exec -e NTFY_AUTH_FILE=/var/cache/ntfy/user.db ntfy \
+    ntfy access someuser dapnet ro       # grant read-only on topic dapnet
+  docker exec -e NTFY_AUTH_FILE=/var/cache/ntfy/user.db ntfy ntfy user list
+  docker exec -e NTFY_AUTH_FILE=/var/cache/ntfy/user.db ntfy ntfy user del someuser
+  ```
+  Add `-e NTFY_AUTH_DEFAULT_ACCESS=deny-all` to `user list` for an accurate
+  display of the anonymous default. Passwords can be piped (stdin fallback) or
+  typed interactively with `docker exec -it`.
+- **Fully declarative alternative:** set `NTFY_AUTH_USERS` yourself in the
+  compose env (format `name:bcrypt-hash:role`, comma-separated) — the entrypoint
+  detects it and backs off. Generate hashes with
+  `printf 'pw\npw\n' | docker run --rm -i binwiederhier/ntfy:v2.39.0 ntfy user hash`.
+  If you go this route you must also set `NTFY_AUTH_FILE`,
+  `NTFY_AUTH_DEFAULT_ACCESS` and `NTFY_AUTH_ACCESS` yourself.
+
 **Notes on the official ntfy docs examples** (docs.ntfy.sh/config):
 - The stack includes the docs' **healthcheck** (`/v1/health`) and **`init: true`**.
   Verified live: `/v1/health` is auth-exempt, so the check passes even with

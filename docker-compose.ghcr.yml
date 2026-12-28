@@ -127,12 +127,14 @@ services:
           printf '%s\n%s\n' "$$1" "$$1" | ntfy user hash 2>/dev/null | tail -n 1
         }
         if [ -n "$$NTFY_ADMIN_PASSWORD" ] && [ -z "$$NTFY_AUTH_USERS" ]; then
+          ADMIN_USER=$${NTFY_ADMIN_USER:-admin}
+          PUBLISHER_USER=$${NTFY_PUBLISHER_USER:-dapnet}
           ADMIN_HASH=$$(hash_password "$$NTFY_ADMIN_PASSWORD")
           PUBLISHER_HASH=$$(hash_password "$${NTFY_PUBLISHER_PASSWORD:-$$NTFY_ADMIN_PASSWORD}")
           export NTFY_AUTH_FILE="/var/cache/ntfy/user.db"
           export NTFY_AUTH_DEFAULT_ACCESS="deny-all"
-          export NTFY_AUTH_USERS="admin:$${ADMIN_HASH}:admin,dapnet:$${PUBLISHER_HASH}:user"
-          export NTFY_AUTH_ACCESS="dapnet:dapnet*:wo"
+          export NTFY_AUTH_USERS="$${ADMIN_USER}:$${ADMIN_HASH}:admin,$${PUBLISHER_USER}:$${PUBLISHER_HASH}:user"
+          export NTFY_AUTH_ACCESS="$${PUBLISHER_USER}:dapnet*:wo"
         fi
         exec ntfy serve
     environment:
@@ -148,7 +150,11 @@ services:
       NTFY_REQUIRE_LOGIN: "true"
       # TZ: "Europe/Brussels"   # optional: log timestamps in your timezone
       # Auth is provisioned automatically from these (see entrypoint above).
-      # Change both before deploying; to rotate, edit + recreate.
+      # Usernames are configurable — pick a non-guessable admin name; on
+      # recreate, the previously provisioned admin is removed automatically.
+      # NTFY_ADMIN_USER: "admin"        # default; set to rename the admin account
+      # NTFY_PUBLISHER_USER: "dapnet"   # default; must match dapnet-pusher NTFY_USERNAME
+      # Change passwords before deploying; to rotate, edit + recreate.
       NTFY_ADMIN_PASSWORD: "change-me-admin-password"
       NTFY_PUBLISHER_PASSWORD: "change-me-publisher-password"   # = NTFY_PASSWORD of dapnet-pusher
       # NTFY_CACHE_DURATION: "72h"                                # optional message retention
