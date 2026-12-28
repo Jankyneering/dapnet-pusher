@@ -108,6 +108,20 @@ class SubscriberRoutingTest(unittest.TestCase):
         self.assertEqual(bridge.handle_pocsag(make_message(text="hi")), 0)
         self.clock.advance(601)
         self.assertEqual(bridge.handle_pocsag(make_message(text="hi")), 1)
+
+    def test_state_save_failure_does_not_drop_push_or_link(self):
+        class FailingStore(StateStore):
+            def save(self):
+                raise OSError(13, "Permission denied")
+
+        bridge = self.make_bridge()
+        bridge.store = FailingStore(self.state_path)
+        # a disk error must not escape into the transmitter loop (which would
+        # reconnect a healthy link): the push still happens...
+        self.assertEqual(bridge.handle_pocsag(make_message(text="hi")), 1)
+        self.assertEqual(len(self.default_notifier.sent), 1)
+        # ...and in-memory dedupe keeps working within the process
+        self.assertEqual(bridge.handle_pocsag(make_message(text="hi")), 0)
         self.assertEqual(len(default.notifier.sent), 2)
 
     def test_per_subscriber_dedupe_is_independent(self):

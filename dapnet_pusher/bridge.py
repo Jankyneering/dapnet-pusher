@@ -124,7 +124,7 @@ class Bridge:
         if self.mode == "rest":
             if self.store.watermark is None and not config.initial_backlog:
                 self.store.advance_watermark(self._now())
-                self.store.save()
+                self._save_state()
         else:
             self._init_subscribers()
             self._load_runtime_subscribers()
@@ -401,6 +401,17 @@ class Bridge:
             raise ApiError(502, f"test push to {name!r} failed")
         log.info("sent test notification to %r", name)
 
+    def _save_state(self) -> None:
+        """Persist dedupe state; a disk error must never kill the DAPNET link."""
+        try:
+            self.store.save()
+        except OSError as exc:
+            log.error(
+                "could not persist state to %s: %s (dedupe will not survive restarts; "
+                "make sure the state directory is writable by the container user, uid 10001)",
+                self.store.path, exc,
+            )
+
     def stop(self) -> None:
         self._stop.set()
         transmitter = self._transmitter
@@ -468,7 +479,7 @@ class Bridge:
             log.info("pushed notification: %s", notification.title)
 
         self.store.advance_watermark(max_ts)
-        self.store.save()
+        self._save_state()
         return sent
 
     def _match_callsigns(self, call: Call) -> list[str]:
@@ -553,7 +564,7 @@ class Bridge:
                     "push to %s failed after %d attempt(s); message dropped",
                     subscriber.name, cfg.push_retries,
                 )
-        self.store.save()
+        self._save_state()
         return sent
 
     def _push_with_retries(self, notifier, notification: Notification) -> bool:

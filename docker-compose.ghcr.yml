@@ -89,6 +89,10 @@ services:
     volumes:
       # TrueNAS: create a dataset (e.g. tank/appdata/dapnet-pusher) and point
       # the host side at it so state survives container replacement.
+      # The container runs as non-root uid 10001: the host directory must be
+      # writable by that uid, e.g. on the TrueNAS shell:
+      #   chown -R 10001:10001 /mnt/tank/appdata/dapnet-pusher
+      # (without this you get "Permission denied: '/data/state.json.tmp'").
       - /mnt/tank/appdata/dapnet-pusher:/data
       # Optional: static subscriber list (see docs/SUBSCRIBERS.md)
       # - /mnt/tank/appdata/dapnet-pusher/subscribers.json:/data/subscribers.json:ro
@@ -136,7 +140,9 @@ services:
       NTFY_PUBLISHER_PASSWORD: "change-me-publisher-password"   # = NTFY_PASSWORD of dapnet-pusher
       # NTFY_CACHE_DURATION: "72h"                                # optional message retention
     volumes:
-      # TrueNAS: subdirectory of your dapnet-pusher dataset (messages, auth DB)
+      # TrueNAS: subdirectory of your dapnet-pusher dataset (messages, auth DB).
+      # ntfy runs as root, so no ownership change is needed here (the chown
+      # above does not affect it).
       - /mnt/tank/appdata/dapnet-pusher/ntfy:/var/cache/ntfy
     ports:
       - "8081:80"     # ntfy web UI + API (phone app); pick a free port on TrueNAS

@@ -277,7 +277,10 @@ version tags like `1.3.0` when you push a git tag `v1.3.0`). The file
    `echo <PAT> | docker login ghcr.io -u <username> --password-stdin`.
 2. **Create a dataset** for persistent state, e.g. `tank/appdata/dapnet-pusher`
    (Datasets screen). The bridge stores its dedupe state and any API-enrolled
-   subscribers under `/data`.
+   subscribers under `/data`. The container runs as non-root **uid 10001**, so
+   make the dataset writable by that uid — on the TrueNAS shell:
+   `chown -R 10001:10001 /mnt/tank/appdata/dapnet-pusher` (the ntfy container
+   runs as root and is unaffected).
 3. **Deploy:** in TrueNAS SCALE go to *Apps → Deploy via YAML* (custom app),
    paste the contents of `docker-compose.ghcr.yml`, and before deploying:
    - change the volume host path `/mnt/tank/appdata/dapnet-pusher` to your
@@ -375,6 +378,7 @@ Your `.env` and the data volume are untouched by updates.
 | Repeated `reconnecting in N s` | link drops repeatedly | check network stability; look at the preceding error line; backoff caps at `RECONNECT_MAX_SECONDS` |
 | rest mode: `GET /calls failed: HTTP 401/403` | wrong DAPNET username/password | verify credentials on hampager.de |
 | Duplicate notifications | state volume not persisted, or identical message re-sent after `DEDUPE_WINDOW_SECONDS` | mount `/data` on a volume; raise `DEDUPE_WINDOW_SECONDS` |
+| `Permission denied: '/data/state.json.tmp'` (plus a reconnect after each message) | bind-mounted state directory not writable by the container's non-root user (uid 10001) — typical with TrueNAS datasets owned by root | on the host: `chown -R 10001:10001 /mnt/tank/appdata/dapnet-pusher`, then recreate the container. Named volumes need no change. Until fixed, dedupe state is not persisted (recent pages may be re-sent after a restart); v1.4.1+ no longer reconnects the link on disk errors |
 | `push attempt ... failed` | push target unreachable / bad token / wrong URL | check target URL and tokens; test with `curl` |
 | API returns `401`/`403` | missing or wrong `X-API-Key` / bearer token | use the operator `API_KEY` to enroll; use the personal `auth_key` returned at enrollment for self-service |
 | `management API failed to start ... address already in use` | `API_PORT` already taken | change `API_PORT`; the bridge keeps running without the API |
