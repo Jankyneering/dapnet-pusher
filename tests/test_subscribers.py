@@ -108,6 +108,7 @@ class SubscriberRoutingTest(unittest.TestCase):
         self.assertEqual(bridge.handle_pocsag(make_message(text="hi")), 0)
         self.clock.advance(601)
         self.assertEqual(bridge.handle_pocsag(make_message(text="hi")), 1)
+        self.assertEqual(len(default.notifier.sent), 2)
 
     def test_state_save_failure_does_not_drop_push_or_link(self):
         class FailingStore(StateStore):
@@ -122,7 +123,6 @@ class SubscriberRoutingTest(unittest.TestCase):
         self.assertEqual(len(self.default_notifier.sent), 1)
         # ...and in-memory dedupe keeps working within the process
         self.assertEqual(bridge.handle_pocsag(make_message(text="hi")), 0)
-        self.assertEqual(len(default.notifier.sent), 2)
 
     def test_per_subscriber_dedupe_is_independent(self):
         subscribers = [
