@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 log = logging.getLogger("dapnet_pusher.transmitter")
 
 MAX_LINE = 2048
+MULTILINE_QUIET_SECONDS = 0.1
 
 
 class TransmitterError(Exception):
@@ -113,6 +114,29 @@ class TransmitterClient:
         line, self._buffer = self._buffer.split(b"\n", 1)
         return line.decode("ascii", "replace").rstrip("\r")
 
+    def _read_call_text(self, first_line: str) -> str:
+        lines = [first_line]
+        sock = self._sock
+        previous_timeout = sock.gettimeout()
+        sock.settimeout(MULTILINE_QUIET_SECONDS)
+        try:
+            while True:
+                try:
+                    line = self._readline()
+                except TransmitterError as exc:
+                    if not isinstance(exc.__cause__, socket.timeout):
+                        raise
+                    if self._buffer:
+                        raise TransmitterError("timed out during a fragmented call") from exc
+                    break
+                if line.startswith(("+", "-", "7 ")) or CALL_PATTERN.match(line):
+                    self._buffer = line.encode("ascii", "replace") + b"\n" + self._buffer
+                    break
+                lines.append(line)
+        finally:
+            sock.settimeout(previous_timeout)
+        return "\n".join(lines)
+
     def connect(self) -> None:
         """Run the login handshake; returns once the link is ONLINE.
 
@@ -169,7 +193,7 @@ class TransmitterClient:
             speed = int(match.group(3), 16)
             ric = int(match.group(4), 16)
             function = int(match.group(5))
-            text = match.group(6)
+            text = self._read_call_text(match.group(6))
             self._send(f"#{(seq + 1) & 0xFF:02X} +\r\n")
             if mtype == MT_NUMERIC and not include_numeric:
                 log.debug("acknowledged and skipped numeric message seq=%d ric=%d", seq, ric)

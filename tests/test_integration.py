@@ -211,6 +211,7 @@ class TransmitterIntegrationTest(unittest.TestCase):
         self.master.bind(("127.0.0.1", 0))
         self.master.listen(1)
         self.master_port = self.master.getsockname()[1]
+        self.master_acked = threading.Event()
         self.master_thread = threading.Thread(target=self._run_master, daemon=True)
         self.master_thread.start()
 
@@ -250,10 +251,12 @@ class TransmitterIntegrationTest(unittest.TestCase):
                 assert read_line() == "#02 +"
                 send_line("#02 6:1:3EC:3:hello alice")
                 assert read_line() == "#03 +"
+                self.master_acked.set()
                 time.sleep(1.0)
         except Exception as exc:
             self.master_errors.append(exc)
         finally:
+            self.master_acked.set()
             self.master.close()
 
     def test_transmitter_mode_end_to_end(self):
@@ -285,6 +288,7 @@ class TransmitterIntegrationTest(unittest.TestCase):
         deadline = time.time() + 10
         while len(self.push.received) < 3 and time.time() < deadline:
             time.sleep(0.05)
+        self.assertTrue(self.master_acked.wait(timeout=5))
         bridge.stop()
         thread.join(timeout=5)
 

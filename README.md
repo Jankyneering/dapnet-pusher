@@ -40,6 +40,9 @@ protocol implemented by the DAPNET core (`transmission.ServerHandler`):
    acked but skipped by default.
 4. On link loss it reconnects with exponential backoff; TCP keepalive detects
    dead peers. Lines are `\n`-delimited US-ASCII, max 2048 bytes (core framing).
+   The core does not escape newlines embedded in call text, so the bridge
+   reassembles continuation lines during a short idle window before acknowledging
+   the call; multiline pages therefore keep their line breaks in notifications.
 
 **Requirements:** a transmitter account (callsign + AuthKey) from the DAPNET
 admins, and the host:port of your zone's core node (ask your zone admin).

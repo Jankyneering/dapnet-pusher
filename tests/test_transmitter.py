@@ -183,6 +183,7 @@ class FakeSock:
     def __init__(self, incoming: bytes = b""):
         self.incoming = bytearray(incoming)
         self.sent = bytearray()
+        self.timeout = None
 
     def sendall(self, data) -> None:
         self.sent += data
@@ -195,7 +196,10 @@ class FakeSock:
         return chunk
 
     def settimeout(self, timeout) -> None:
-        pass
+        self.timeout = timeout
+
+    def gettimeout(self):
+        return self.timeout
 
     def setsockopt(self, *args) -> None:
         pass
@@ -222,6 +226,40 @@ class WireFormatTest(unittest.TestCase):
         self.assertEqual(message.text, "hello")
         self.assertEqual(message.ric, 1004)
         self.assertEqual(bytes(sock.sent), b"#01 +\r\n")
+
+    def test_read_message_preserves_multiline_text(self):
+        sock = FakeSock(
+            b"#00 6:1:3EC:3:first line\r\nsecond line\r\nthird line\r\n"
+        )
+        client = TransmitterClient("example.org", 43434, "on4pfd", "KEY123", sock=sock)
+        message = client.read_message()
+        self.assertEqual(message.text, "first line\nsecond line\nthird line")
+        self.assertEqual(bytes(sock.sent), b"#01 +\r\n")
+
+    def test_read_message_reassembles_fragmented_multiline_text(self):
+        def script(handle):
+            do_handshake(handle, loops=1)
+            handle.write(b"#00 6:1:3EC:3:first line\nsec")
+            handle.flush()
+            time.sleep(0.01)
+            handle.write(b"ond line\nthird line\n")
+            handle.flush()
+            assert read_line(handle) == "#01 +"
+            send_line(handle, "#01 6:1:11A8:0:next call")
+            assert read_line(handle) == "#02 +"
+            time.sleep(0.1)
+
+        master = MasterScript(script)
+        client = make_client(master.port, device="testdev", version="9.9")
+        client.connect()
+        first = client.read_message()
+        self.assertEqual(first.text, "first line\nsecond line\nthird line")
+        second = client.read_message()
+        self.assertEqual(second.text, "next call")
+        self.assertEqual(second.ric, 4520)
+        client.close()
+        master.join()
+        self.assertEqual(master.errors, [])
 
     def test_malformed_call_line_gets_minus_ack(self):
         sock = FakeSock(b"#00 garbage\r\n#01 6:1:3EC:3:ok\r\n")
